@@ -64,6 +64,15 @@
     padding: 8px 8px 8px 16px; border-radius: 26px; background: var(--pill); border: 1px solid var(--line);
     backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); transition: opacity .25s, transform .25s; }
   #notice.show { display: flex; }
+  #ov { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 3; pointer-events: none; display: none; }
+  body.rig-edit #ov { display: block; }
+  body.rig-edit #notice { display: none; }
+  #rigbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: max(14px, env(safe-area-inset-bottom)); z-index: 7;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; width: max-content; max-width: 96vw;
+    padding: 10px; border-radius: 22px; background: rgba(16,16,20,.9); border: 1px solid var(--line);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  #rigbar .hint { width: 100%; text-align: center; font-size: 13px; color: var(--mut); }
+  #rigbar .grp { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--mut); }
   #toast { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 20; display: none; text-align: center;
     max-width: 86vw; padding: 12px 18px; border-radius: 12px; background: rgba(0,0,0,.8); white-space: pre-line; pointer-events: none; }
   #toast.show { display: block; }
@@ -78,14 +87,15 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.1</small></h1>
-  <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。</p>
+  <h1>のぞきフォト<small>試作 v0.2</small></h1>
+  <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。人物は体が揺れます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
-    <button class="btn primary" id="btnSample">サンプルで試す</button>
+    <button class="btn primary" id="btnSampleChar">人物サンプル</button>
+    <button class="btn primary" id="btnSample">風景サンプル</button>
     <label class="btn primary">画像を開く<input type="file" id="fileStart" accept="image/*" multiple class="vh"></label>
   </div>
-  <p class="hint" id="startHint">iPadでは最初に、傾きセンサーの使用許可を求めます。<br>画像と深度マップ（白が手前）を2枚同時に選ぶと、両方を読み込みます。</p>
+  <p class="hint" id="startHint">iPadでは最初に、傾きセンサーの使用許可を求めます。<br>画像と深度マップ（白が手前）を2枚同時に選ぶと、両方を読み込みます。<br>PCの共有フォルダの画像は、iPadの「ファイル」アプリでサーバに接続しておくと「画像を開く」から選べます。</p>
 </div>
 
 <div id="bar" hidden>
@@ -93,6 +103,7 @@
   <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
   <button class="btn" id="btnEstimate">深度を推定</button>
   <button class="btn" id="btnView">深度表示</button>
+  <button class="btn" id="btnRig">動き</button>
   <span class="sp"></span>
   <button class="btn" id="btnMotion">傾き: オフ</button>
   <button class="btn" id="btnRecenter">基準リセット</button>
@@ -103,6 +114,18 @@
 <div id="hud"></div>
 <div id="toast"></div>
 <div id="busy"><div class="spin"></div><div id="busyText">準備中…</div></div>
+<canvas id="ov"></canvas>
+
+<div id="rigbar" hidden>
+  <div class="hint">点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます</div>
+  <button class="btn" id="btnRigAuto">自動で推定</button>
+  <button class="btn" id="btnRigTpl">ひな形</button>
+  <label class="btn">骨格JSON<input type="file" id="fileRig" accept=".json,application/json" class="vh"></label>
+  <span class="grp" id="rigParts">使う部位
+    <button class="btn" data-part="head">頭</button><button class="btn" data-part="body">胴</button><button class="btn" data-part="arms">腕</button><button class="btn" data-part="legs">脚</button>
+  </span>
+  <button class="btn primary" id="btnRigDone">完了</button>
+</div>
 
 <div id="panel">
   <h2>設定 <button class="btn" id="btnClose">閉じる</button></h2>
@@ -123,6 +146,16 @@
   <label class="chk"><input type="checkbox" data-k="invX">立体の左右を反転</label>
   <label class="chk"><input type="checkbox" data-k="invY">立体の上下を反転</label>
   <label class="chk"><input type="checkbox" data-k="panInv">見渡す向きを反転</label>
+  <div class="field"><div class="lab"><span>画面の向きの補正</span></div>
+    <select data-k="orient"><option value="auto">自動</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
+  <p class="note">傾けた向きと動く向きが90°ずれるときに切り替えます。「情報を表示」に今の判定が出ます。</p>
+
+  <h3>動き（体の揺れ）</h3>
+  <label class="chk"><input type="checkbox" data-k="rigOn">体を揺らす（「動き」で骨格を置いた画像）</label>
+  <div class="field"><div class="lab"><span>揺れの強さ</span><output></output></div>
+    <input type="range" data-k="sway" min="0" max="2" step="0.05"></div>
+  <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
+  <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。</p>
 
   <h3>画像</h3>
   <div class="field"><div class="lab"><span>表示用の最大サイズ（長辺）</span></div>
@@ -146,9 +179,11 @@
 </div>
 
 <script type="module">
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
 
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -164,6 +199,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: false,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
+  orient: 'auto', rigOn: true, sway: 1.0, idle: true,
 };
 const SKEY = 'nozoki.settings.v1';
 let S = { ...DEFAULTS };
@@ -193,6 +229,8 @@ function onSettingChanged(k) {
   if (k === 'maxSide' && img) setColor(img.src, img.srcW, img.srcH, img.name);
   if (k === 'estBackend' && est) { try { est.pipe.dispose?.(); } catch {} est = null; }
   if (k === 'focalAuto') $('#focalRange').disabled = S.focalAuto;
+  if (k === 'orient') { orient.until = performance.now() + 3000; refreshOrient(); }
+  if (k === 'rigOn') { resetPhys(); updateUI(); }
   dirty = true;
 }
 
@@ -222,12 +260,14 @@ const FS = `#version 300 es
 precision highp float;
 in vec2 vBase;
 out vec4 outColor;
-uniform sampler2D uColor, uDepth;
+uniform sampler2D uColor, uDepth, uWarp;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
 uniform float uFocal, uDInv, uDMin, uDMax;
-uniform int uSteps, uMode;
+uniform int uSteps, uMode, uWarpOn;
 uniform vec3 uBg;
-float D(vec2 p) { float d = textureLod(uDepth, p, 0.0).r; return mix(d, 1.0 - d, uDInv); }
+// 体の揺れ：表示する点が元画像のどこから来るか（色と深度を同じだけずらす）
+vec2 Wp(vec2 p) { return uWarpOn == 1 ? p + textureLod(uWarp, p, 0.0).rg : p; }
+float D(vec2 p) { float d = textureLod(uDepth, Wp(p), 0.0).r; return mix(d, 1.0 - d, uDInv); }
 vec2 P(vec2 b, float h) { return b - uPar * (uFocal - h); }
 void main() {
   vec2 b = vBase;
@@ -259,7 +299,7 @@ void main() {
   bool outside = any(lessThan(b, vec2(0.0))) || any(greaterThan(b, vec2(1.0)));
   vec3 c;
   if (uMode == 1) c = vec3(D(uv));
-  else { vec4 t = textureGrad(uColor, uv, gx, gy); c = mix(uBg, t.rgb, t.a); }
+  else { vec4 t = textureGrad(uColor, Wp(uv), gx, gy); c = mix(uBg, t.rgb, t.a); }
   outColor = vec4(outside ? uBg : c, 1.0);
 }`;
 
@@ -410,6 +450,7 @@ async function openFiles(list) {
     setColor(color.src, color.w, color.h, color.name);
     if (dep) setDepth(dep.src, dep.w, dep.h, `ファイル: ${dep.name}`); else clearDepth();
     stats.est = null;
+    imgKey = imageKey(color.src, color.w, color.h); setRig(loadRig(imgKey));
     resetView(); enterViewer();
   } catch (e) { console.error(e); toast(e.message || String(e), 4000); }
   finally { unbusy(); }
@@ -501,6 +542,122 @@ function loadSample() {
       const { colC, depC } = makeSample();
       setColor(colC, colC.width, colC.height, 'sample.png');
       setDepth(depC, depC.width, depC.height, 'サンプル（正確な深度）');
+      imgKey = 'sample-landscape'; setRig(null);
+      stats.est = null; resetView(); enterViewer();
+    } catch (e) { console.error(e); toast(String(e), 4000); }
+    finally { unbusy(); }
+  }, 30);
+}
+
+// ---- 人物サンプル（深度と骨格が正確にわかっている合成イラスト。揺れの検証用）
+const CHAR_RIG = { head: [900, 560], neck: [900, 790], chest: [900, 985], pelvis: [900, 1330],
+  shoA: [745, 868], elbA: [668, 1110], handA: [642, 1372], shoB: [1055, 868], elbB: [1132, 1110], handB: [1158, 1372],
+  hipA: [830, 1390], kneeA: [806, 1790], footA: [796, 2170], hipB: [970, 1390], kneeB: [994, 1790], footB: [1004, 2170] };
+function makeCharSample() {
+  const W = 1800, H = 2400;
+  const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+  const colC = mk(), depC = mk();
+  const c = colC.getContext('2d'), d = depC.getContext('2d');
+  const gv = (v) => { const x = Math.round(clamp(v, 0, 1) * 255); return `rgb(${x},${x},${x})`; };
+  const OUT = '#2b2233', SKIN = '#f8dcc8', HAIR = '#4a3462', DRESS = '#4f86d9', SKIRT = '#3f6fc2';
+  for (const x of [c, d]) { x.lineCap = 'round'; x.lineJoin = 'round'; }
+  const both = (path, col, dep, line = 6) => {
+    c.beginPath(); path(c); c.fillStyle = col; c.fill(); if (line) { c.lineWidth = line; c.strokeStyle = OUT; c.stroke(); }
+    d.beginPath(); path(d); d.fillStyle = dep; d.fill();
+  };
+  // 横方向に丸みのある深度（胴・スカート用）
+  const hgrad = (x0, x1, base, bulge) => { const g = d.createLinearGradient(x0, 0, x1, 0); for (let i = 0; i <= 10; i++) { const u = i / 5 - 1; g.addColorStop(i / 10, gv(base + bulge * Math.sqrt(Math.max(0, 1 - u * u)))); } return g; };
+  const rgrad = (x, y, r, base, bulge) => { const g = d.createRadialGradient(x, y, 0, x, y, r); for (let i = 0; i <= 10; i++) { const t = i / 10; g.addColorStop(t, gv(base + bulge * Math.sqrt(1 - t * t))); } return g; };
+  // 腕や脚：太さのある線。深度は円柱のように中央を手前に
+  const tube = (pts, w, col, base, bulge) => {
+    const path = (x) => { x.beginPath(); x.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) x.lineTo(pts[i][0], pts[i][1]); };
+    path(c); c.strokeStyle = OUT; c.lineWidth = w + 12; c.stroke();
+    path(c); c.strokeStyle = col; c.lineWidth = w; c.stroke();
+    c.save(); c.translate(-w * 0.16, -w * 0.04); path(c); c.globalAlpha = 0.28; c.strokeStyle = '#fff'; c.lineWidth = w * 0.22; c.stroke(); c.restore();
+    for (let i = 0; i < 8; i++) { const r = 1 - i / 8; path(d); d.strokeStyle = gv(base + bulge * Math.sqrt(1 - r * r)); d.lineWidth = (w + 12) * r; d.stroke(); }
+  };
+
+  // 背景：空・遠くの丘・木・地面
+  let gr = c.createLinearGradient(0, 0, 0, H * 0.62);
+  gr.addColorStop(0, '#7fb6ea'); gr.addColorStop(1, '#e3f0f6');
+  c.fillStyle = gr; c.fillRect(0, 0, W, H); d.fillStyle = gv(0); d.fillRect(0, 0, W, H);
+  c.fillStyle = 'rgba(255,255,255,.85)';
+  for (const [x, y, s] of [[260, 300, 1], [1380, 220, 1.3], [1560, 520, 0.8], [520, 640, 0.7]]) { c.beginPath(); for (const [dx, dy, r] of [[0, 0, 70], [70, -25, 85], [150, 5, 65], [75, 25, 60]]) { c.moveTo(x + dx * s + r * s, y + dy * s); c.arc(x + dx * s, y + dy * s, r * s, 0, 7); } c.fill(); }
+  both((x) => { x.moveTo(0, H); x.lineTo(0, 1300); for (let px = 0; px <= W; px += 30) x.lineTo(px, 1330 - 90 * Math.sin(px / W * 4.2 + 0.6) - 40 * Math.sin(px / W * 11)); x.lineTo(W, H); x.closePath(); }, '#8dbb8f', gv(0.13), 0);
+  for (const [tx, ty, s] of [[170, 1420, 1], [1630, 1400, 1.15], [1440, 1480, 0.8]]) {
+    both((x) => { x.rect(tx - 22 * s, ty, 44 * s, 230 * s); }, '#6e4b35', gv(0.3), 0);
+    both((x) => { for (const [dx, dy, r] of [[0, -60, 150], [-95, 10, 110], [95, 10, 115], [0, 40, 120]]) { x.moveTo(tx + dx * s + r * s, ty + dy * s); x.arc(tx + dx * s, ty + dy * s, r * s, 0, 7); } }, '#4f8f4c', gv(0.32), 0);
+  }
+  gr = c.createLinearGradient(0, 1560, 0, H); gr.addColorStop(0, '#9cc97f'); gr.addColorStop(1, '#5b934c');
+  let dg = d.createLinearGradient(0, 1560, 0, H); dg.addColorStop(0, gv(0.36)); dg.addColorStop(1, gv(0.6));
+  both((x) => { x.moveTo(0, H); x.lineTo(0, 1600); x.quadraticCurveTo(W / 2, 1520, W, 1590); x.lineTo(W, H); x.closePath(); }, gr, dg, 0);
+  { let s = 7; const r = () => ((s = (s * 16807) % 2147483647) / 2147483647); const cols = ['#fff6a8', '#ffffff', '#ffc2d6'];
+    for (let i = 0; i < 160; i++) { const x = r() * W, y = 1640 + r() * 760; c.fillStyle = cols[i % 3]; c.beginPath(); c.arc(x, y, 4 + (y - 1600) / 70, 0, 7); c.fill(); } }
+
+  // 後ろ髪
+  both((x) => { x.moveTo(690, 560); x.bezierCurveTo(660, 300, 1140, 300, 1110, 560); x.bezierCurveTo(1150, 820, 1180, 1050, 1120, 1250); x.quadraticCurveTo(900, 1300, 680, 1250); x.bezierCurveTo(620, 1050, 650, 820, 690, 560); x.closePath(); }, HAIR, gv(0.6));
+  // 脚・靴下・靴
+  for (const [hip, knee, foot] of [[CHAR_RIG.hipA, CHAR_RIG.kneeA, CHAR_RIG.footA], [CHAR_RIG.hipB, CHAR_RIG.kneeB, CHAR_RIG.footB]]) {
+    tube([hip, knee, [foot[0], foot[1] - 40]], 92, SKIN, 0.64, 0.05);
+    tube([[knee[0], knee[1] + 60], [foot[0], foot[1] - 40]], 96, '#ffffff', 0.645, 0.05);
+    both((x) => { x.ellipse(foot[0] + (foot[0] < 900 ? -12 : 12), foot[1] + 10, 82, 46, 0, 0, 7); }, '#5a3a2e', gv(0.68));
+  }
+  // スカート
+  both((x) => { x.moveTo(785, 1220); x.lineTo(1015, 1220); x.quadraticCurveTo(1160, 1450, 1250, 1690);
+    for (let i = 0; i < 8; i++) { const px = 1250 - i * 87.5; x.quadraticCurveTo(px - 44, 1730, px - 87.5, 1690); }
+    x.quadraticCurveTo(640, 1450, 785, 1220); x.closePath(); }, SKIRT, hgrad(550, 1250, 0.66, 0.08));
+  c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = 10; c.beginPath(); for (let i = 0; i <= 8; i++) { const px = 1250 - i * 87.5; if (i) c.quadraticCurveTo(px + 44, 1700, px, 1660); else c.moveTo(px, 1660); } c.stroke();
+  // 首
+  both((x) => { x.rect(862, 730, 76, 150); }, '#efc9b3', gv(0.69));
+  // 胴（服）
+  both((x) => { x.moveTo(745, 850); x.quadraticCurveTo(900, 820, 1055, 850); x.quadraticCurveTo(1075, 1060, 1015, 1250); x.lineTo(785, 1250); x.quadraticCurveTo(725, 1060, 745, 850); x.closePath(); }, DRESS, hgrad(720, 1080, 0.7, 0.08));
+  // えり・リボン
+  both((x) => { x.moveTo(770, 852); x.quadraticCurveTo(900, 840, 1030, 852); x.lineTo(900, 990); x.closePath(); }, '#ffffff', hgrad(760, 1040, 0.76, 0.05), 4);
+  both((x) => { x.moveTo(900, 975); x.lineTo(820, 930); x.lineTo(830, 1030); x.closePath(); x.moveTo(900, 975); x.lineTo(980, 930); x.lineTo(970, 1030); x.closePath(); }, '#e4485f', gv(0.82), 4);
+  both((x) => { x.arc(900, 978, 22, 0, 7); }, '#c7354b', gv(0.84), 4);
+  // 腕（袖・手）
+  for (const [sh, el, ha] of [[CHAR_RIG.shoA, CHAR_RIG.elbA, CHAR_RIG.handA], [CHAR_RIG.shoB, CHAR_RIG.elbB, CHAR_RIG.handB]]) {
+    tube([[sh[0], sh[1] + 10], el], 104, DRESS, 0.74, 0.06);
+    tube([el, [ha[0], ha[1] - 30]], 76, SKIN, 0.75, 0.05);
+    both((x) => { x.ellipse(ha[0], ha[1], 44, 52, 0, 0, 7); }, SKIN, rgrad(ha[0], ha[1], 52, 0.76, 0.05), 5);
+    c.strokeStyle = '#ffffff'; c.lineWidth = 12; c.beginPath(); c.moveTo(el[0] - 50, el[1] + 8); c.lineTo(el[0] + 50, el[1] + 8); c.stroke();
+  }
+  // 顔
+  both((x) => { x.ellipse(900, 575, 182, 196, 0, 0, 7); }, SKIN, rgrad(900, 600, 205, 0.74, 0.16));
+  c.fillStyle = 'rgba(255,120,140,.28)'; for (const ex of [785, 1015]) { c.beginPath(); c.ellipse(ex, 665, 46, 24, 0, 0, 7); c.fill(); }
+  for (const ex of [826, 974]) {
+    c.fillStyle = '#fff'; c.beginPath(); c.ellipse(ex, 600, 40, 52, 0, 0, 7); c.fill();
+    const ig = c.createLinearGradient(0, 555, 0, 650); ig.addColorStop(0, '#2c1d4a'); ig.addColorStop(1, '#8a5fd0');
+    c.fillStyle = ig; c.beginPath(); c.ellipse(ex, 606, 33, 45, 0, 0, 7); c.fill();
+    c.fillStyle = '#1b1030'; c.beginPath(); c.ellipse(ex, 610, 15, 22, 0, 0, 7); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(ex - 12, 588, 11, 0, 7); c.fill(); c.beginPath(); c.arc(ex + 13, 628, 5, 0, 7); c.fill();
+    c.strokeStyle = OUT; c.lineWidth = 7; c.beginPath(); c.ellipse(ex, 598, 44, 52, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
+  }
+  c.strokeStyle = OUT; c.lineWidth = 5; c.beginPath(); c.arc(900, 672, 22, 0.25 * Math.PI, 0.75 * Math.PI); c.stroke();
+  c.fillStyle = '#d99a8a'; c.beginPath(); c.arc(900, 645, 4, 0, 7); c.fill();
+  // 前髪・横髪
+  both((x) => { x.moveTo(712, 600); x.bezierCurveTo(690, 330, 1110, 330, 1088, 600);
+    const tips = [[1060, 470], [1020, 540], [985, 480], [945, 545], [905, 470], [860, 545], [820, 480], [780, 545], [740, 470]];
+    let px = 1088, py = 600; for (const [tx, ty] of tips) { x.quadraticCurveTo((px + tx) / 2 + 6, (py + ty) / 2 - 30, tx, ty); px = tx; py = ty; }
+    x.quadraticCurveTo(718, 520, 712, 600); x.closePath(); }, HAIR, rgrad(900, 560, 260, 0.78, 0.14));
+  c.strokeStyle = 'rgba(255,255,255,.35)'; c.lineWidth = 14; c.beginPath(); c.arc(900, 560, 150, 1.15 * Math.PI, 1.6 * Math.PI); c.stroke();
+  for (const sx of [728, 1072]) tube([[sx, 520], [sx + (sx < 900 ? -12 : 12), 760], [sx + (sx < 900 ? 6 : -6), 1000]], 64, HAIR, 0.8, 0.03);
+  // 髪飾り（リボン。細かい水玉は拡大して見る用）
+  both((x) => { x.moveTo(1050, 410); x.lineTo(960, 345); x.lineTo(975, 470); x.closePath(); x.moveTo(1050, 410); x.lineTo(1140, 345); x.lineTo(1125, 470); x.closePath(); }, '#ff5d8f', gv(0.9), 5);
+  both((x) => { x.arc(1050, 410, 26, 0, 7); }, '#e23d74', gv(0.92), 5);
+  c.fillStyle = '#ffffff'; for (const [x, y] of [[985, 380], [1000, 440], [1020, 400], [1080, 400], [1100, 440], [1115, 380], [990, 412], [1110, 412]]) { c.beginPath(); c.arc(x, y, 5, 0, 7); c.fill(); }
+  return { colC, depC };
+}
+function loadCharSample() {
+  busy('サンプルを作成中…');
+  setTimeout(() => {
+    try {
+      const { colC, depC } = makeCharSample();
+      setColor(colC, colC.width, colC.height, 'sample-char.png');
+      setDepth(depC, depC.width, depC.height, '人物サンプル（正確な深度）');
+      imgKey = 'sample-char';
+      const j = {}; for (const n of JN) j[n] = [CHAR_RIG[n][0] / colC.width, CHAR_RIG[n][1] / colC.height];
+      setRig(loadRig(imgKey) || { v: 1, j, parts: { head: true, body: true, arms: true, legs: true }, src: 'サンプル' });
       stats.est = null; resetView(); enterViewer();
     } catch (e) { console.error(e); toast(String(e), 4000); }
     finally { unbusy(); }
@@ -517,6 +674,7 @@ function resize() {
   SW = Math.max(1, r.width); SH = Math.max(1, r.height);
   DPR = Math.min(window.devicePixelRatio || 1, S.renderScale);
   canvas.width = Math.round(SW * DPR); canvas.height = Math.round(SH * DPR);
+  const o = document.getElementById('ov'); if (o) { o.width = canvas.width; o.height = canvas.height; }
   dirty = true;
 }
 new ResizeObserver(resize).observe(canvas);
@@ -570,17 +728,68 @@ function rotMatrix(a, b, g) {
           sa * cg + ca * sb * sg, ca * cb, sa * sg - ca * sb * cg,
           -cb * sg, sb, cb * cg];
 }
-function screenAngle() {
+// ---- 画面の向き（傾きセンサーの座標と画面の座標がなす角度。window.orientation と同じ向きで数える）
+// iPadのSafariは、画面の角度を実際と90°・180°違えて報告することがある。
+// iOSでは、画面の縦横と重力の向き（画面はこれに合わせて回る）で確かめる。
+const isIOS = /iP(ad|hone|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const OKEY = 'nozoki.orientOffset';
+const norm360 = (a) => ((Math.round(a) % 360) + 360) % 360;
+const orient = { angle: 0, src: '未判定', rep: null, grav: null, offset: 0, until: 0, t: 0 };
+try { orient.offset = norm360(+localStorage.getItem(OKEY) || 0); } catch {}
+function reportedAngle() {
+  if (isIOS && typeof window.orientation === 'number') return norm360(window.orientation);
   const so = screen.orientation;
-  if (so && typeof so.angle === 'number') return so.angle;
-  return typeof window.orientation === 'number' ? window.orientation : 0;
+  if (so && typeof so.angle === 'number') return norm360(so.angle);
+  if (typeof window.orientation === 'number') return norm360(window.orientation);
+  return null;
 }
+// 重力から見た画面の上向き（端末がほぼ平らなときは判断しない）
+function gravityAngle() {
+  const R = motion.R; if (!R || motion.state !== 'on') return null;
+  if (Math.hypot(R[6], R[7]) < 0.55) return null;
+  return norm360(Math.round(Math.atan2(R[6], R[7]) * 2 / Math.PI) * 90);
+}
+function decideOrient({ manual, ios, portrait, rep, grav, offset, prev }) {
+  if (manual !== 'auto') return { angle: norm360(+manual), src: '手動', done: true };
+  if (!ios) return { angle: rep ?? 0, src: 'OS', done: true };
+  const fits = (x) => x != null && (x % 180 === 0) === portrait;
+  if (fits(grav)) return { angle: grav, src: '重力', done: true, offset: rep != null ? norm360(grav - rep) : null };
+  if (fits(rep)) return { angle: rep, src: 'OS', done: false };
+  if (rep != null && fits(norm360(rep + offset))) return { angle: norm360(rep + offset), src: '補正', done: false };
+  return { angle: fits(prev) ? prev : (portrait ? 0 : 90), src: '推定', done: false };
+}
+function refreshOrient() {
+  const prev = orient.angle;
+  orient.rep = reportedAngle(); orient.grav = gravityAngle();
+  const r = decideOrient({ manual: S.orient, ios: isIOS, portrait: innerHeight >= innerWidth, rep: orient.rep, grav: orient.grav, offset: orient.offset, prev });
+  orient.angle = r.angle; orient.src = r.src;
+  if (r.done) orient.until = 0;
+  if (r.offset != null && r.offset !== orient.offset) { orient.offset = r.offset; try { localStorage.setItem(OKEY, String(r.offset)); } catch {} }
+  if (r.angle !== prev) { recenter(); phys.roll0 = null; }
+}
+function screenAngle() { return orient.angle; }
 function onOrient(e) {
   if (e.alpha == null && e.beta == null && e.gamma == null) return;
+  const now = performance.now();
   motion.R = rotMatrix(e.alpha || 0, e.beta || 0, e.gamma || 0);
-  motion.lastEvt = performance.now();
-  if (motion.state !== 'on') { motion.state = 'on'; updateUI(); }
+  motion.lastEvt = now;
+  if (motion.state !== 'on') { motion.state = 'on'; orient.until = now + 3000; updateUI(); }
+  if (now < orient.until && now - orient.t > 150) { orient.t = now; refreshOrient(); }
   if (!motion.w) recenter();
+}
+// 本体を揺すったときの加速（重力を除く）。画面の座標（右 x+, 上 y+）で返す
+function onDevMotion(e) { const a = e.acceleration; if (a && a.x != null) { motion.acc = [a.x, a.y || 0]; motion.accT = performance.now(); } }
+function devAccScreen() {
+  if (!motion.acc || performance.now() - motion.accT > 250) return null;
+  const th = screenAngle() * Math.PI / 180, [ax, ay] = motion.acc;
+  return [ax * Math.cos(th) - ay * Math.sin(th), ax * Math.sin(th) + ay * Math.cos(th)];
+}
+// 画面の面内での重力の傾き（ラジアン、画面を右回りに回すと負）。平らに近いときは null
+function gravityRoll() {
+  const R = motion.R; if (!R || motion.state !== 'on' || performance.now() - motion.lastEvt > 1000) return null;
+  const th = screenAngle() * Math.PI / 180, ux = R[6], uy = R[7];
+  const sx = ux * Math.cos(th) - uy * Math.sin(th), sy = ux * Math.sin(th) + uy * Math.cos(th);
+  return Math.hypot(sx, sy) < 0.25 ? null : Math.atan2(sx, sy);
 }
 // 今の持ち方を基準にする（基準 = 画面の正面方向を地球座標で記録）
 function recenter() { if (motion.R) motion.w = [motion.R[2], motion.R[5], motion.R[8]]; dirty = true; }
@@ -594,10 +803,14 @@ async function enableMotion() {
     if (r !== 'granted') { motion.state = 'denied'; updateUI(); toast('傾きセンサーを使えませんでした。\nHTTPSで開いているか、Safariの設定を確認してください。', 4500); return; }
   }
   window.addEventListener('deviceorientation', onOrient);
+  window.addEventListener('devicemotion', onDevMotion);   // iOSでは傾きと同じ許可で届く
   motion.state = 'waiting'; updateUI();
   setTimeout(() => { if (motion.state === 'waiting') { motion.state = 'nosensor'; updateUI(); } }, 1500);
 }
-function disableMotion() { window.removeEventListener('deviceorientation', onOrient); motion.state = 'off'; motion.R = null; motion.w = null; updateUI(); }
+function disableMotion() {
+  window.removeEventListener('deviceorientation', onOrient); window.removeEventListener('devicemotion', onDevMotion);
+  motion.state = 'off'; motion.R = null; motion.w = null; motion.acc = null; updateUI();
+}
 
 function rawLook() {
   const now = performance.now();
@@ -621,9 +834,10 @@ function autoCenter(dt) {
   const w = motion.w.map((v, i) => v + (n[i] - v) * k), L = Math.hypot(...w);
   motion.w = w.map((v) => v / L);
 }
-const onScreenTurn = () => setTimeout(() => { resize(); recenter(); }, 250);
+const onScreenTurn = () => setTimeout(() => { resize(); orient.until = performance.now() + 3000; refreshOrient(); recenter(); }, 250);
 screen.orientation?.addEventListener?.('change', onScreenTurn);
 window.addEventListener('orientationchange', onScreenTurn);
+window.addEventListener('resize', () => { orient.until = performance.now() + 3000; });
 
 // ======================================================================
 // 描画
@@ -646,7 +860,7 @@ function draw(dt) {
   updateFocal(c, spanX, spanY, dt);
   let parX = 0, parY = 0, steps = 0;
   const [dMin, dMax] = depthRange();
-  if (depth && S.parallax > 0 && dMax - dMin > 0.01) {
+  if (depth && S.parallax > 0 && dMax - dMin > 0.01 && !rigEdit) {
     const soft = (v) => { const u = v / S.range; return u / Math.pow(1 + u * u * u * u, 0.25); };
     const qx = soft(look.x) * (S.invX ? -1 : 1), qy = soft(look.y) * (S.invY ? -1 : 1);
     // 奥行き差1あたりの最大ずれ（画面px）。拡大しても立体感が強くなりすぎないよう、ズームの0.3乗で増やす
@@ -658,7 +872,8 @@ function draw(dt) {
     const spanPx = Math.hypot(qx, qy) * shiftCss * DPR * (dMax - dMin);
     steps = spanPx < 0.3 ? 0 : clamp(Math.ceil(spanPx / 2), 6, 64);
   }
-  const key = [c[0], c[1], spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height].map((v) => v.toFixed(5)).join();
+  const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
+  const key = [c[0], c[1], spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -668,6 +883,8 @@ function draw(dt) {
   gl.useProgram(mainProg.p);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img.tex); gl.uniform1i(u.uColor, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, warpOn ? warpTex : flatDepth); gl.uniform1i(u.uWarp, 2);
+  gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTL, c[0] - spanX / 2, c[1] - spanY / 2); gl.uniform2f(u.uSpan, spanX, spanY);
   gl.uniform2f(u.uPar, parX, parY); gl.uniform1f(u.uFocal, focalNow);
   gl.uniform1f(u.uDInv, S.depthInvert ? 1 : 0); gl.uniform1f(u.uDMin, dMin); gl.uniform1f(u.uDMax, dMax);
@@ -691,18 +908,22 @@ function frame(now) {
   const dt = clamp((now - lastT) / 1000, 0.001, 0.1); lastT = now;
   const [rx, ry] = rawLook();
   look.x = fX.filter(rx, dt); look.y = fY.filter(ry, dt);
+  if (rigEdit) { look.x = 0; look.y = 0; }   // 骨格の編集中は傾きを止める
   autoCenter(dt); stepAnim(now);
-  if (img) { draw(dt); cleared = false; }
+  stepRig(dt);
+  if (img) { draw(dt); cleared = false; if (rigEdit) drawOverlay(); }
   else if (!cleared) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0.04, 0.04, 0.047, 1); gl.clear(gl.COLOR_BUFFER_BIT); cleared = true; }
   if (now - fpsT > 1000) { fps = draws * 1000 / (now - fpsT); draws = 0; fpsT = now; }
   if (S.hud && now - hudT > 200) { hudT = now; $('#hud').textContent = hudText(); }
   requestAnimationFrame(frame);
 }
 function hudText() {
-  const e = stats.est;
+  const e = stats.est, deg = (r) => (r * 180 / Math.PI).toFixed(1);
   return [
     `のぞく向き ${look.x.toFixed(1)}°, ${look.y.toFixed(1)}°（${lookSrc}）`,
-    `センサー ${motion.state}${motion.err ? ' ' + motion.err : ''} ／ 画面の向き ${screenAngle()}°`,
+    `センサー ${motion.state}${motion.err ? ' ' + motion.err : ''}${motion.acc ? ' ／ 加速あり' : ''}`,
+    `画面の向き ${orient.angle}°（${orient.src}）／ OS ${orient.rep ?? '-'}° ／ 重力 ${orient.grav ?? '-'}°${isIOS ? ' ／ iOS' : ''}`,
+    rig ? `動き ${S.rigOn ? 'オン' : 'オフ'}（${rig.src}）／ 頭 ${deg(phys.th[1])}° 腕 ${deg(phys.th[2])}°・${deg(phys.th[4])}° ／ 回転 ${deg(phys.roll)}°` : '動き 骨格なし',
     img ? `拡大 ${view.zoom.toFixed(2)}倍 ／ 焦点 ${focalNow.toFixed(2)} ／ 探索 ${lastSteps}段` : '',
     img ? `画像 ${img.srcW}×${img.srcH} → 表示 ${img.w}×${img.h}` : '',
     depth ? `深度 ${depth.w}×${depth.h}（${depth.label}）範囲 ${depth.min.toFixed(2)}〜${depth.max.toFixed(2)}` : '深度 なし',
@@ -721,6 +942,10 @@ canvas.addEventListener('pointerdown', (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   anim = null;
+  if (rigEdit && ptrs.size === 1) {
+    const n = hitJoint(e.clientX, e.clientY, e.pointerType);
+    if (n) { const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true }; return; }
+  }
   if (ptrs.size === 1) g = { type: 'pan', x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false };
   else if (ptrs.size === 2) startPinch();
 });
@@ -736,7 +961,10 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (!ptrs.has(e.pointerId) || !img) return;
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (g?.type === 'pan' && ptrs.size === 1) {
+  if (g?.type === 'joint' && ptrs.size === 1 && rig) {
+    const uv = screenToUV(e.clientX + g.ox, e.clientY + g.oy, effCenter(), view.zoom);
+    rig.j[g.name] = [clamp(uv[0], -0.3, 1.3), clamp(uv[1], -0.3, 1.3)];
+  } else if (g?.type === 'pan' && ptrs.size === 1) {
     if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 8) g.moved = true;
     if (g.moved) {
       const s = scaleAt(view.zoom);
@@ -754,6 +982,7 @@ canvas.addEventListener('pointermove', (e) => {
 function pointerEnd(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
+  if (g?.type === 'joint') saveRig();
   if (g?.type === 'pan' && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
   if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: 0, moved: true }; }
   else if (ptrs.size === 0) g = null;
@@ -773,7 +1002,7 @@ function handleTap(x, y) {
   if (now - lastTap.t < 320 && Math.hypot(x - lastTap.x, y - lastTap.y) < 40) { clearTimeout(tapTimer); lastTap.t = 0; doubleTap(x, y); }
   else { lastTap = { t: now, x, y }; tapTimer = setTimeout(singleTap, 320); }
 }
-function singleTap() { if ($('#panel').classList.contains('open')) closePanel(); else toggleUI(); }
+function singleTap() { if (rigEdit) return; if ($('#panel').classList.contains('open')) closePanel(); else toggleUI(); }
 function doubleTap(x, y) {
   recenter();
   if (view.zoom > 1.1) { animateTo(1, 0.5, 0.5); return; }
@@ -884,6 +1113,411 @@ async function saveDepth() {
 }
 
 // ======================================================================
+// 体の揺れ：骨格（頭・胴・腕・脚）を置き、傾けた速さ・揺すり・画面の回転・呼吸に合わせて
+// 画像をなめらかに変形する（骨ごとの回転を混ぜ合わせ、まわりの背景もゴムのように少し動く）
+// ======================================================================
+// A = 画像の左側、B = 画像の右側
+const JN = ['head', 'neck', 'chest', 'pelvis', 'shoA', 'elbA', 'handA', 'shoB', 'elbB', 'handB', 'hipA', 'kneeA', 'footA', 'hipB', 'kneeB', 'footB'];
+const PART_OF = { head: 'head', neck: 'body', chest: 'body', pelvis: 'body', shoA: 'arms', elbA: 'arms', handA: 'arms', shoB: 'arms', elbB: 'arms', handB: 'arms', hipA: 'legs', kneeA: 'legs', footA: 'legs', hipB: 'legs', kneeB: 'legs', footB: 'legs' };
+const PART_COLOR = { head: '#ffd166', body: '#ffffff', arms: '#7cc4ff', legs: '#ff8fd0' };
+// 骨：a を中心に回る。親の動きを引き継ぐ
+const BONES = [
+  { a: 'pelvis', b: 'chest', parent: -1, part: 'body', ph: 'spine' },
+  { a: 'neck', b: 'head', parent: 0, part: 'head', ph: 'head' },
+  { a: 'shoA', b: 'elbA', parent: 0, part: 'arms', ph: 'uarm' },
+  { a: 'elbA', b: 'handA', parent: 2, part: 'arms', ph: 'farm' },
+  { a: 'shoB', b: 'elbB', parent: 0, part: 'arms', ph: 'uarm' },
+  { a: 'elbB', b: 'handB', parent: 4, part: 'arms', ph: 'farm' },
+  { a: 'hipA', b: 'kneeA', parent: -1, part: 'legs', ph: 'thigh' },
+  { a: 'kneeA', b: 'footA', parent: 6, part: 'legs', ph: 'shin' },
+  { a: 'hipB', b: 'kneeB', parent: -1, part: 'legs', ph: 'thigh' },
+  { a: 'kneeB', b: 'footB', parent: 8, part: 'legs', ph: 'shin' },
+];
+const LINKS = [['pelvis', 'chest', 'body'], ['chest', 'neck', 'body'], ['neck', 'head', 'head'], ['neck', 'shoA', 'arms'], ['shoA', 'elbA', 'arms'], ['elbA', 'handA', 'arms'],
+  ['neck', 'shoB', 'arms'], ['shoB', 'elbB', 'arms'], ['elbB', 'handB', 'arms'], ['pelvis', 'hipA', 'legs'], ['hipA', 'kneeA', 'legs'], ['kneeA', 'footA', 'legs'],
+  ['pelvis', 'hipB', 'legs'], ['hipB', 'kneeB', 'legs'], ['kneeB', 'footB', 'legs']];
+// 揺れ方：k=戻る強さ, c=減衰, g=画面の回転への追従, f=慣性の受けやすさ, max=最大角(rad), idle=[振幅, 周期秒, 位相]
+const PH = {
+  spine: { k: 45, c: 7.5, g: 0.10, f: 0.30, max: 0.10, idle: [0.012, 6.7, 0] },
+  head: { k: 55, c: 6.5, g: 0.22, f: 0.80, max: 0.22, idle: [0.020, 4.3, 1.0] },
+  uarm: { k: 26, c: 3.8, g: 0.35, f: 1.10, max: 0.30, idle: [0.012, 3.6, 2.0] },
+  farm: { k: 30, c: 3.4, g: 0.28, f: 1.20, max: 0.35, idle: [0.010, 3.6, 2.6] },
+  thigh: { k: 80, c: 10, g: 0.03, f: 0.10, max: 0.04, idle: [0, 1, 0] },
+  shin: { k: 80, c: 10, g: 0.03, f: 0.10, max: 0.04, idle: [0, 1, 0] },
+};
+const NB = BONES.length;
+let rig = null, rigW = null, rigEdit = false, imgKey = '', warpTex = null, warpSize = '';
+const phys = { th: new Float64Array(NB), om: new Float64Array(NB), al: new Float64Array(NB), last: new Float64Array(NB), t: 0, breath: 0, lastBreath: 0,
+  lastLook: null, lv: [0, 0], roll0: null, roll: 0, active: false, warpVer: 0 };
+const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+function segDist(x, y, A, B) {
+  const vx = B[0] - A[0], vy = B[1] - A[1], L = vx * vx + vy * vy;
+  const t = L > 0 ? clamp(((x - A[0]) * vx + (y - A[1]) * vy) / L, 0, 1) : 0;
+  return Math.hypot(x - A[0] - vx * t, y - A[1] - vy * t);
+}
+const RKEY = 'nozoki.rig.';
+function validRig(r) { return !!(r && r.j && r.parts && JN.every((n) => Array.isArray(r.j[n]) && r.j[n].length >= 2 && Number.isFinite(r.j[n][0]) && Number.isFinite(r.j[n][1]))); }
+function saveRig() { if (rig && imgKey) try { localStorage.setItem(RKEY + imgKey, JSON.stringify(rig)); } catch {} }
+function loadRig(key) { try { const r = JSON.parse(localStorage.getItem(RKEY + key) || 'null'); return validRig(r) ? r : null; } catch { return null; } }
+function imageKey(src, w, h) {
+  const d = drawToCanvas(src, 8, 8).getContext('2d').getImageData(0, 0, 8, 8).data;
+  let s = ''; for (let i = 0; i < d.length; i += 4) s += ((d[i] + d[i + 1] + d[i + 2]) / 48 | 0).toString(16);
+  return `${w}x${h}:${s}`;
+}
+function resetPhys() {
+  phys.th.fill(0); phys.om.fill(0); phys.al.fill(0); phys.last.fill(0); phys.breath = phys.lastBreath = 0;
+  phys.lastLook = null; phys.lv = [0, 0]; phys.roll0 = null; phys.roll = 0; phys.active = false; dirty = true;
+}
+function setRig(r) { endRigEdit(false); rig = r; resetPhys(); buildWeights(); updateUI(); }
+
+// 骨格を等方の座標（画像の高さ=1）で扱う
+function rigGeom(r) {
+  const asp = img.srcW / img.srcH, P = {};
+  for (const n of JN) P[n] = [r.j[n][0] * asp, r.j[n][1]];
+  const T = Math.max(0.04, dist2(P.neck, P.pelvis)), Hd = Math.max(0.015, dist2(P.head, P.neck));
+  const ext = (a, b, k) => [P[b][0] + (P[b][0] - P[a][0]) * k, P[b][1] + (P[b][1] - P[a][1]) * k];
+  const on = r.parts, segs = [];
+  const add = (A, B, bone, rad, part) => { if (on[part] && on[BONES[bone].part]) segs.push({ A, B, bone, r: rad }); };
+  add(P.pelvis, P.chest, 0, 0.36 * T, 'body'); add(P.chest, P.neck, 0, 0.30 * T, 'body');
+  add(P.neck, P.shoA, 0, 0.14 * T, 'arms'); add(P.neck, P.shoB, 0, 0.14 * T, 'arms');
+  add(P.neck, ext('neck', 'head', 0.55), 1, Hd, 'head');
+  add(P.shoA, P.elbA, 2, 0.15 * T, 'arms'); add(P.elbA, ext('elbA', 'handA', 0.3), 3, 0.14 * T, 'arms');
+  add(P.shoB, P.elbB, 4, 0.15 * T, 'arms'); add(P.elbB, ext('elbB', 'handB', 0.3), 5, 0.14 * T, 'arms');
+  add(P.hipA, P.kneeA, 6, 0.2 * T, 'legs'); add(P.kneeA, ext('kneeA', 'footA', 0.12), 7, 0.17 * T, 'legs');
+  add(P.hipB, P.kneeB, 8, 0.2 * T, 'legs'); add(P.kneeB, ext('kneeB', 'footB', 0.12), 9, 0.17 * T, 'legs');
+  const dir = BONES.map((B) => { const a = P[B.a], b = P[B.b], L = dist2(a, b) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; });
+  return { asp, P, T, Hd, segs, dir };
+}
+// 格子の各点が、どの骨にどれだけ付いて動くかを先に計算しておく（骨から離れるほど動かない）
+function buildWeights() {
+  rigW = null;
+  if (!rig || !img) return;
+  const g = rigGeom(rig), asp = g.asp;
+  const GW = asp >= 1 ? 128 : Math.max(16, Math.round(128 * asp)), GH = asp >= 1 ? Math.max(16, Math.round(128 / asp)) : 128;
+  const N = GW * GH, K = 4, idx = new Int8Array(N * K).fill(-1), wt = new Float32Array(N * K), bw = new Float64Array(NB);
+  for (let j = 0, c = 0; j < GH; j++) for (let i = 0; i < GW; i++, c++) {
+    const x = (i + 0.5) / GW * asp, y = (j + 0.5) / GH;
+    bw.fill(0);
+    for (const s of g.segs) { const d = segDist(x, y, s.A, s.B), w = Math.exp(-(d * d) / (s.r * s.r)); if (w > bw[s.bone]) bw[s.bone] = w; }
+    let sum = 0.03; for (let b = 0; b < NB; b++) sum += bw[b];
+    for (let k = 0; k < K; k++) {
+      let best = -1, bv = 0.002 * sum;
+      for (let b = 0; b < NB; b++) if (bw[b] > bv) { bv = bw[b]; best = b; }
+      if (best < 0) break;
+      idx[c * K + k] = best; wt[c * K + k] = bw[best] / sum; bw[best] = 0;
+    }
+  }
+  rigW = { GW, GH, N, idx, wt, asp, g, A: new Float64Array(NB * 6), fx: new Float32Array(N), fy: new Float32Array(N), out: new Float32Array(N * 2) };
+  const k = `${GW}x${GH}`;
+  if (!warpTex || warpSize !== k) {
+    if (warpTex) gl.deleteTexture(warpTex);
+    warpTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, warpTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, GW, GH, 0, gl.RG, gl.FLOAT, new Float32Array(N * 2));
+    setParams(false); warpSize = k;
+  }
+  dirty = true;
+}
+// 骨の角度から変形の格子を作ってGPUへ送る
+function updateWarp() {
+  const W = rigW; if (!W || !warpTex) return;
+  const g = W.g, A = W.A;
+  for (let b = 0; b < NB; b++) {
+    const B = BONES[b], on = rig.parts[B.part], th = on ? phys.th[b] : 0;
+    const cs = Math.cos(th), sn = Math.sin(th);
+    let m00 = cs, m01 = -sn, m10 = sn, m11 = cs;
+    if (b === 0 && on && phys.breath) {   // 呼吸：背骨の向きに少し伸び縮みする
+      const [ux, uy] = g.dir[0], e = phys.breath, s00 = 1 + e * ux * ux, s01 = e * ux * uy, s11 = 1 + e * uy * uy;
+      [m00, m01, m10, m11] = [m00 * s00 + m01 * s01, m00 * s01 + m01 * s11, m10 * s00 + m11 * s01, m10 * s01 + m11 * s11];
+    }
+    const [px, py] = g.P[B.a];
+    let tx = px - (m00 * px + m01 * py), ty = py - (m10 * px + m11 * py);
+    if (B.parent >= 0) {
+      const o = B.parent * 6, p00 = A[o], p01 = A[o + 1], p10 = A[o + 2], p11 = A[o + 3];
+      [m00, m01, m10, m11, tx, ty] = [p00 * m00 + p01 * m10, p00 * m01 + p01 * m11, p10 * m00 + p11 * m10, p10 * m01 + p11 * m11,
+        p00 * tx + p01 * ty + A[o + 4], p10 * tx + p11 * ty + A[o + 5]];
+    }
+    const o = b * 6; A[o] = m00; A[o + 1] = m01; A[o + 2] = m10; A[o + 3] = m11; A[o + 4] = tx; A[o + 5] = ty;
+  }
+  const { GW, GH, idx, wt, fx, fy, out, asp } = W, K = 4;
+  // 前向き：元の位置 → 動いたあとの位置
+  for (let j = 0, c = 0; j < GH; j++) {
+    const y = (j + 0.5) / GH;
+    for (let i = 0; i < GW; i++, c++) {
+      const x = (i + 0.5) / GW * asp; let dx = 0, dy = 0;
+      for (let k = 0; k < K; k++) {
+        const b = idx[c * K + k]; if (b < 0) break;
+        const w = wt[c * K + k], o = b * 6;
+        dx += w * (A[o] * x + A[o + 1] * y + A[o + 4] - x); dy += w * (A[o + 2] * x + A[o + 3] * y + A[o + 5] - y);
+      }
+      fx[c] = dx; fy[c] = dy;
+    }
+  }
+  // 逆向き：表示する点が元のどこから来たかを反復で求める
+  const samp = (arr, x, y) => {
+    const gx = clamp(x / asp * GW - 0.5, 0, GW - 1), gy = clamp(y * GH - 0.5, 0, GH - 1);
+    const i0 = Math.floor(gx), j0 = Math.floor(gy), i1 = Math.min(i0 + 1, GW - 1), j1 = Math.min(j0 + 1, GH - 1), u = gx - i0, v = gy - j0;
+    return (arr[j0 * GW + i0] * (1 - u) + arr[j0 * GW + i1] * u) * (1 - v) + (arr[j1 * GW + i0] * (1 - u) + arr[j1 * GW + i1] * u) * v;
+  };
+  for (let j = 0, c = 0; j < GH; j++) {
+    const qy = (j + 0.5) / GH;
+    for (let i = 0; i < GW; i++, c++) {
+      const qx = (i + 0.5) / GW * asp; let px = qx - fx[c], py = qy - fy[c];
+      for (let it = 0; it < 2; it++) { const ex = samp(fx, px, py), ey = samp(fy, px, py); px = qx - ex; py = qy - ey; }
+      out[c * 2] = (px - qx) / asp; out[c * 2 + 1] = py - qy;
+    }
+  }
+  gl.bindTexture(gl.TEXTURE_2D, warpTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RG, gl.FLOAT, out);
+  phys.warpVer++; dirty = true;
+}
+// 揺れの計算（ばねと減衰）。入力：傾けた速さ・本体の加速・画面の回転・見る人の位置・呼吸
+function stepRig(dt) {
+  if (!rigW || !img || rigEdit || !S.rigOn) { if (phys.active) { phys.active = false; dirty = true; } return; }
+  if (phys.freeze) return;   // 動作確認用
+  const amp = S.sway;
+  phys.t += dt;
+  let lvx = 0, lvy = 0;
+  if (phys.lastLook) { lvx = (look.x - phys.lastLook[0]) / dt; lvy = (look.y - phys.lastLook[1]) / dt; }
+  phys.lastLook = [look.x, look.y];
+  const kf = 1 - Math.exp(-dt / 0.05);
+  phys.lv[0] += (lvx - phys.lv[0]) * kf; phys.lv[1] += (lvy - phys.lv[1]) * kf;
+  // 慣性：傾けた向きと逆へ遅れる（画像の座標：右 x+, 下 y+）
+  let Fx = -phys.lv[0] * 0.05, Fy = phys.lv[1] * 0.05;
+  const acc = devAccScreen(); if (acc) { Fx -= acc[0] * 0.6; Fy += acc[1] * 0.6; }
+  const Fm = Math.hypot(Fx, Fy); if (Fm > 12) { Fx *= 12 / Fm; Fy *= 12 / Fm; }
+  // 画面を回したぶん重力の向きへ傾く。持ったまま止めると数秒でもとに戻る
+  const rr = gravityRoll();
+  if (rr === null) phys.roll *= Math.exp(-dt / 0.5);
+  else {
+    if (phys.roll0 === null) phys.roll0 = rr;
+    const d0 = Math.atan2(Math.sin(rr - phys.roll0), Math.cos(rr - phys.roll0));
+    phys.roll0 += d0 * (1 - Math.exp(-dt / 2.5));
+    phys.roll = clamp(Math.atan2(Math.sin(rr - phys.roll0), Math.cos(rr - phys.roll0)), -0.6, 0.6);
+  }
+  const gaze = -look.x * Math.PI / 180 * 0.25;   // 見る人の方へ少し首をかしげる
+  const idle = S.idle ? amp : 0;
+  const n = Math.min(12, Math.max(1, Math.ceil(dt * 120))), h = dt / n;
+  for (let s = 0; s < n; s++) {
+    const ts = phys.t - dt + h * (s + 1);
+    for (let b = 0; b < NB; b++) {
+      const B = BONES[b], p = PH[B.ph];
+      if (!rig.parts[B.part]) { phys.th[b] = phys.om[b] = phys.al[b] = 0; continue; }
+      const u = rigW.g.dir[b];
+      let tq = (u[0] * Fy - u[1] * Fx) * p.f * amp;
+      if (B.parent >= 0) tq -= phys.al[B.parent] * 0.35;   // 親が急に動くと遅れてしなる
+      let tgt = p.g * phys.roll * amp + idle * p.idle[0] * Math.sin(2 * Math.PI * ts / p.idle[1] + p.idle[2] + b * 0.9);
+      if (B.ph === 'head') tgt += gaze * amp;
+      const al = p.k * (tgt - phys.th[b]) - p.c * phys.om[b] + tq;
+      phys.al[b] = al; phys.om[b] += al * h; phys.th[b] += phys.om[b] * h;
+      const mx = p.max * Math.max(1, amp);
+      if (phys.th[b] > mx) { phys.th[b] = mx; phys.om[b] = Math.min(0, phys.om[b]); }
+      if (phys.th[b] < -mx) { phys.th[b] = -mx; phys.om[b] = Math.max(0, phys.om[b]); }
+    }
+  }
+  phys.breath = rig.parts.body ? idle * 0.008 * Math.sin(2 * Math.PI * phys.t / 3.6) : 0;
+  let change = Math.abs(phys.breath - phys.lastBreath);
+  for (let b = 0; b < NB; b++) change = Math.max(change, Math.abs(phys.th[b] - phys.last[b]));
+  if (phys.active && change < 2e-5) return;
+  phys.last.set(phys.th); phys.lastBreath = phys.breath; phys.active = true;
+  updateWarp();
+}
+
+// ---- 骨格を置く
+// 手前にあるもの（深度の上位）の範囲を人物の範囲とみなす
+function fgBox() {
+  const def = [0.2, 0.06, 0.8, 0.98];
+  if (!depth) return def;
+  const { small, sw, sh } = depth, n = small.length, v = new Float32Array(n);
+  for (let i = 0; i < n; i++) v[i] = S.depthInvert ? 1 - small[i] : small[i];
+  // 一番手前の層だけを取る（足もとの地面を人物に含めないよう、しきい値は手前寄り）
+  const srt = Float32Array.from(v).sort(), hi = srt[Math.floor(n * 0.97)], lo = srt[Math.floor(n * 0.05)], thr = hi - 0.25 * (hi - lo);
+  const span = (arr, len, minc) => { let a = 0, b = len - 1; while (a < len && arr[a] < minc) a++; while (b > a && arr[b] < minc) b--; return [a / len, (b + 1) / len]; };
+  const rows = new Uint16Array(sh);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) if (v[y * sw + x] > thr) rows[y]++;
+  const [y0, y1] = span(rows, sh, Math.max(2, sw * 0.03));
+  // 横の範囲は上の6割（体のあるところ）だけで測る
+  const cols = new Uint16Array(sw), yEnd = Math.round((y0 + (y1 - y0) * 0.6) * sh);
+  for (let y = Math.round(y0 * sh); y < yEnd; y++) for (let x = 0; x < sw; x++) if (v[y * sw + x] > thr) cols[x]++;
+  const [x0, x1] = span(cols, sw, Math.max(2, (yEnd - y0 * sh) * 0.04));
+  return x1 - x0 < 0.05 || y1 - y0 < 0.1 ? def : [x0, y0, x1, y1];
+}
+function templateRig() {
+  const asp = img.srcW / img.srcH, [x0, y0, x1, y1] = fgBox();
+  const bh = y1 - y0, bw = (x1 - x0) * asp, cx = (x0 + x1) / 2, full = bh / Math.max(bw, 1e-3) > 1.6;
+  const J = {};
+  const put = (n, dx, dy) => { J[n] = [cx + dx * bh / asp, y0 + dy * bh]; };
+  const pair = (a, b, dx, dy) => { put(a, -dx, dy); put(b, dx, dy); };
+  if (full) {   // 全身
+    put('head', 0, 0.1); put('neck', 0, 0.2); put('chest', 0, 0.28); put('pelvis', 0, 0.5);
+    pair('shoA', 'shoB', 0.085, 0.22); pair('elbA', 'elbB', 0.12, 0.35); pair('handA', 'handB', 0.13, 0.47);
+    pair('hipA', 'hipB', 0.05, 0.52); pair('kneeA', 'kneeB', 0.055, 0.73); pair('footA', 'footB', 0.055, 0.95);
+  } else {      // 上半身
+    put('head', 0, 0.26); put('neck', 0, 0.5); put('chest', 0, 0.7); put('pelvis', 0, 1.2);
+    pair('shoA', 'shoB', 0.24, 0.58); pair('elbA', 'elbB', 0.3, 0.92); pair('handA', 'handB', 0.3, 1.15);
+    pair('hipA', 'hipB', 0.1, 1.25); pair('kneeA', 'kneeB', 0.1, 1.28); pair('footA', 'footB', 0.1, 1.3);
+  }
+  for (const n of JN) J[n] = [clamp(J[n][0], -0.3, 1.3), clamp(J[n][1], -0.3, 1.3)];
+  return { v: 1, j: J, parts: { head: true, body: true, arms: true, legs: full }, src: 'ひな形' };
+}
+// 体の目印（左右は人物から見た向き。[u, v, 確からしさ]）から骨格を作る。MediaPipe と OpenPose で共通
+function rigFromLandmarks(lm) {
+  const asp = img.srcW / img.srcH;
+  const ok = (p, t = 0.3) => !!p && (p[2] ?? 1) >= t && p[0] > -0.3 && p[0] < 1.3 && p[1] > -0.3 && p[1] < 1.3;
+  const I = (p) => [p[0] * asp, p[1]];
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  const add = (a, v, k) => [a[0] + v[0] * k, a[1] + v[1] * k];
+  if (!ok(lm.shoL) || !ok(lm.shoR)) return null;
+  const sL = I(lm.shoL), sR = I(lm.shoR), ms = mid(sL, sR), sw = Math.max(0.02, dist2(sL, sR));
+  let head = ok(lm.earL) && ok(lm.earR) ? mid(I(lm.earL), I(lm.earR)) : ok(lm.eyeL) && ok(lm.eyeR) ? mid(I(lm.eyeL), I(lm.eyeR)) : ok(lm.nose) ? I(lm.nose) : [ms[0], ms[1] - sw * 0.9];
+  const ul = dist2(head, ms) || 1, up = [(head[0] - ms[0]) / ul, (head[1] - ms[1]) / ul], down = [-up[0], -up[1]], left = [up[1], -up[0]];
+  // イラストは頭が大きく、顔の目印が低く出やすい。深度で頭のてっぺんを探して頭の中心を直す
+  if (depth) {
+    const dAt = (p) => depthAt(clamp(p[0] / asp, 0, 1), clamp(p[1], 0, 1));
+    const srt = Float32Array.from(depth.small, (v) => (S.depthInvert ? 1 - v : v)).sort();
+    const thr = (dAt(ms) + srt[Math.floor(srt.length * 0.2)]) / 2;
+    let top = 0, miss = 0;
+    for (let s = 0.004; s < sw * 2.5; s += 0.004) {
+      const p = add(ms, up, s);
+      if (p[1] < 0) break;
+      if (dAt(p) > thr) { top = s; miss = 0; } else if (++miss > 3) break;
+    }
+    if (top * 0.55 > ul * 1.15) head = add(ms, up, top * 0.55);
+  }
+  const hipsOk = ok(lm.hipL) && ok(lm.hipR);
+  const pelvis = hipsOk ? mid(I(lm.hipL), I(lm.hipR)) : add(ms, down, sw * 1.5);
+  const J = { head, neck: lerp(ms, head, 0.22), pelvis };
+  J.chest = lerp(pelvis, J.neck, 0.75);
+  const swap = sL[0] > sR[0];   // 人物の左が画像の右にあるとき
+  const AB = (l, r) => (swap ? [r, l] : [l, r]);
+  const limb = (pa, pb, base, l1, l2) => { const a = ok(pa) ? I(pa) : add(base, down, l1); return [a, ok(pb) ? I(pb) : add(a, down, l2)]; };
+  const [eL, wL] = limb(lm.elbL, lm.wriL, sL, sw * 0.6, sw * 0.55), [eR, wR] = limb(lm.elbR, lm.wriR, sR, sw * 0.6, sw * 0.55);
+  [J.shoA, J.shoB] = AB(sL, sR); [J.elbA, J.elbB] = AB(eL, eR); [J.handA, J.handB] = AB(wL, wR);
+  const hL = ok(lm.hipL) ? I(lm.hipL) : null, hR = ok(lm.hipR) ? I(lm.hipR) : null;
+  let [hA, hB] = AB(hL, hR);
+  hA = hA || add(pelvis, left, sw * 0.22); hB = hB || add(pelvis, left, -sw * 0.22);
+  const kneeLR = AB(lm.kneeL, lm.kneeR), ankLR = AB(lm.ankL, lm.ankR);
+  const [kA, fA] = limb(kneeLR[0], ankLR[0], hA, sw * 0.9, sw * 0.9), [kB, fB] = limb(kneeLR[1], ankLR[1], hB, sw * 0.9, sw * 0.9);
+  Object.assign(J, { hipA: hA, hipB: hB, kneeA: kA, kneeB: kB, footA: fA, footB: fB });
+  for (const n of JN) J[n] = [clamp(J[n][0] / asp, -0.3, 1.3), clamp(J[n][1], -0.3, 1.3)];
+  const arms = (ok(lm.elbL) && ok(lm.wriL)) || (ok(lm.elbR) && ok(lm.wriR));
+  const legs = hipsOk && (ok(lm.kneeL) || ok(lm.kneeR));
+  return { v: 1, j: J, parts: { head: true, body: true, arms, legs }, src: '自動' };
+}
+let poser = null;
+async function getPoser() {
+  if (poser) return poser;
+  busy('姿勢推定を準備中…（初回は約25MBのダウンロード）');
+  const mp = await import(`${MP_URL}/vision_bundle.mjs`);
+  const files = await mp.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+  poser = await mp.PoseLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: POSE_MODEL, delegate: 'CPU' }, runningMode: 'IMAGE', numPoses: 1,
+    minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3,
+  });
+  return poser;
+}
+async function autoRig() {
+  if (!img) return;
+  try {
+    const pl = await getPoser();
+    busy('姿勢を推定中…');
+    await new Promise((r) => setTimeout(r, 30));
+    const k = Math.min(1, 1024 / Math.max(img.srcW, img.srcH));
+    const cv = document.createElement('canvas'); cv.width = Math.round(img.srcW * k); cv.height = Math.round(img.srcH * k);
+    cv.getContext('2d').drawImage(img.src, 0, 0, cv.width, cv.height);
+    const res = pl.detect(cv);
+    const L = res?.landmarks?.[0];
+    const P = (i) => (L && L[i] ? [L[i].x, L[i].y, L[i].visibility ?? 1] : null);
+    const r = L ? rigFromLandmarks({ nose: P(0), eyeL: P(2), eyeR: P(5), earL: P(7), earR: P(8), shoL: P(11), shoR: P(12), elbL: P(13), elbR: P(14),
+      wriL: P(15), wriR: P(16), hipL: P(23), hipR: P(24), kneeL: P(25), kneeR: P(26), ankL: P(27), ankR: P(28) }) : null;
+    if (r) { rig = r; toast('推定しました。ずれている点はドラッグで直せます。', 3500); }
+    else { rig = templateRig(); toast('人物を見つけられませんでした。\nひな形を置いたので、点をドラッグして合わせてください。', 5000); }
+    saveRig(); updateRigBar(); dirty = true;
+  } catch (e) {
+    console.error(e);
+    toast(`姿勢推定に失敗しました。\n${String(e && e.message || e).slice(0, 160)}`, 6000);
+  } finally { unbusy(); }
+}
+// 骨格JSON：このアプリの形式、または OpenPose 形式（ComfyUI の DWPose などで書き出したもの）
+async function importRigFile(file) {
+  if (!file || !img) return;
+  try {
+    let j = JSON.parse(await file.text());
+    if (Array.isArray(j)) j = j[0];
+    let r = null;
+    if (validRig(j)) r = { v: 1, j: j.j, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON' };
+    else if (j && Array.isArray(j.people) && j.people[0]?.pose_keypoints_2d) {
+      const k = j.people[0].pose_keypoints_2d, cw = j.canvas_width || img.srcW, ch = j.canvas_height || img.srcH;
+      const px = k.some((v, i) => i % 3 !== 2 && v > 1.5);
+      const P = (i) => { const x = k[i * 3], y = k[i * 3 + 1], cf = k[i * 3 + 2]; if (x == null || !(cf > 0) || (x === 0 && y === 0)) return null; return px ? [x / cw, y / ch, cf] : [x, y, cf]; };
+      r = rigFromLandmarks({ nose: P(0), shoR: P(2), elbR: P(3), wriR: P(4), shoL: P(5), elbL: P(6), wriL: P(7), hipR: P(8), kneeR: P(9), ankR: P(10),
+        hipL: P(11), kneeL: P(12), ankL: P(13), eyeR: P(14), eyeL: P(15), earR: P(16), earL: P(17) });
+      if (r) r.src = 'OpenPose';
+    }
+    if (!r) throw new Error('骨格として読めませんでした');
+    rig = r; saveRig(); updateRigBar(); dirty = true; toast('骨格を読み込みました');
+  } catch (e) { toast(`読み込めませんでした。\n${e.message || e}`, 4000); }
+}
+
+// ---- 骨格の編集
+const ov = $('#ov'), ovx = ov.getContext('2d');
+function jointScreen(n) {
+  const c = effCenter(), s = scaleAt(view.zoom);
+  return [SW / 2 + (rig.j[n][0] - c[0]) * s * img.w, SH / 2 + (rig.j[n][1] - c[1]) * s * img.h];
+}
+function hitJoint(x, y, type) {
+  if (!rig) return null;
+  let best = null, bd = type === 'mouse' ? 18 : 34;
+  for (const n of JN) { const [sx, sy] = jointScreen(n), d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; best = n; } }
+  return best;
+}
+function drawOverlay() {
+  ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
+  if (!rig || !img) return;
+  ovx.setTransform(DPR, 0, 0, DPR, 0, 0); ovx.lineCap = 'round';
+  const [hx, hy] = jointScreen('head'), [nx, ny] = jointScreen('neck');
+  ovx.setLineDash([5, 6]); ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(255,209,102,.7)';
+  ovx.beginPath(); ovx.arc(hx, hy, Math.hypot(hx - nx, hy - ny), 0, Math.PI * 2); ovx.stroke();
+  for (const [a, b, part] of LINKS) {
+    const on = rig.parts[part], A = jointScreen(a), B = jointScreen(b);
+    ovx.globalAlpha = on ? 1 : 0.35; ovx.setLineDash(on ? [] : [6, 6]);
+    ovx.beginPath(); ovx.moveTo(A[0], A[1]); ovx.lineTo(B[0], B[1]);
+    ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.lineWidth = 5; ovx.stroke();
+    ovx.strokeStyle = PART_COLOR[part]; ovx.lineWidth = 2.5; ovx.stroke();
+  }
+  ovx.setLineDash([]);
+  for (const n of JN) {
+    const part = PART_OF[n], [x, y] = jointScreen(n), sel = g?.type === 'joint' && g.name === n;
+    ovx.globalAlpha = rig.parts[part] ? 1 : 0.4;
+    ovx.beginPath(); ovx.arc(x, y, sel ? 15 : n === 'head' ? 12 : 9, 0, Math.PI * 2);
+    ovx.fillStyle = PART_COLOR[part]; ovx.fill(); ovx.lineWidth = 2.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.stroke();
+  }
+  ovx.globalAlpha = 1;
+}
+function updateRigBar() {
+  document.querySelectorAll('#rigParts [data-part]').forEach((b) => b.classList.toggle('on', !!rig?.parts[b.dataset.part]));
+}
+function openRigEdit() {
+  if (!img) return;
+  const fresh = !rig;
+  if (!rig) rig = templateRig();
+  rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
+  closePanel(); updateRigBar(); updateUI(); dirty = true;
+  if (fresh) toast('ひな形を置きました。\n「自動で推定」を試すか、点をドラッグして合わせてください。', 4500);
+}
+function endRigEdit(apply = true) {
+  if (!rigEdit) return;
+  rigEdit = false; document.body.classList.remove('rig-edit'); $('#rigbar').hidden = true;
+  ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
+  if (apply && rig) {
+    saveRig();
+    if (!S.rigOn) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
+    resetPhys(); buildWeights();
+  }
+  updateUI(); dirty = true;
+}
+
+// ======================================================================
 // 画面まわり
 // ======================================================================
 let uiTimer = 0;
@@ -903,9 +1537,10 @@ function unbusy() { $('#busy').classList.remove('show'); }
 const MOTION_LABEL = { off: '傾き: オフ', asking: '傾き: 確認中', waiting: '傾き: 待機中', on: '傾き: オン', denied: '傾き: 不許可', unsupported: '傾き: 非対応', nosensor: '傾き: マウス' };
 function updateUI() {
   const has = !!img;
-  ['#btnEstimate', '#btnView', '#btnRecenter'].forEach((id) => { $(id).disabled = !has; });
+  ['#btnEstimate', '#btnView', '#btnRecenter', '#btnRig'].forEach((id) => { $(id).disabled = !has; });
   $('#lblDepth').classList.toggle('disabled', !has);
   $('#btnView').classList.toggle('on', mode === 1);
+  $('#btnRig').classList.toggle('on', rigEdit || !!(rig && S.rigOn));
   const mb = $('#btnMotion'); mb.textContent = MOTION_LABEL[motion.state] || motion.state; mb.classList.toggle('on', motion.state === 'on');
   const n = $('#notice'); let html = '';
   if (has && !depth) html = '<span>深度マップがありません</span><button class="btn" data-act="depthfile">深度を読込</button><button class="btn" data-act="estimate">深度を推定</button>';
@@ -923,6 +1558,16 @@ $('#btnBegin').addEventListener('click', () => {
   $('#startStep1').hidden = true; $('#startStep2').hidden = false;
 });
 $('#btnSample').addEventListener('click', loadSample);
+$('#btnSampleChar').addEventListener('click', loadCharSample);
+$('#btnRig').addEventListener('click', () => (rigEdit ? endRigEdit(true) : openRigEdit()));
+$('#btnRigDone').addEventListener('click', () => { endRigEdit(true); toast('傾けたり、本体を揺すったりすると体が揺れます', 3000); });
+$('#btnRigAuto').addEventListener('click', autoRig);
+$('#btnRigTpl').addEventListener('click', () => { if (!img) return; rig = templateRig(); saveRig(); updateRigBar(); dirty = true; });
+$('#fileRig').addEventListener('change', (e) => { importRigFile(e.target.files[0]); e.target.value = ''; });
+$('#rigParts').addEventListener('click', (e) => {
+  const p = e.target.closest('[data-part]')?.dataset.part; if (!p || !rig) return;
+  rig.parts[p] = !rig.parts[p]; saveRig(); updateRigBar();
+});
 for (const id of ['#fileStart', '#fileOpen']) $(id).addEventListener('change', (e) => { openFiles(e.target.files); e.target.value = ''; });
 $('#fileDepth').addEventListener('change', (e) => { openDepthFile(e.target.files[0]); e.target.value = ''; });
 $('#btnEstimate').addEventListener('click', estimateDepth);
@@ -943,10 +1588,12 @@ $('#bar').addEventListener('pointerdown', showUI);
 
 bindSettings();
 resize();
+refreshOrient();
 updateUI();
 requestAnimationFrame(frame);
 // 動作確認用
-window.__nozoki = { get view() { return view; }, get look() { return look; }, get motion() { return motion; }, get img() { return img; }, get depth() { return depth; }, get focal() { return focalNow; }, get stats() { return stats; }, effCenter: () => effCenter(), S: () => S, onOrient, recenter };
+window.__nozoki = { get view() { return view; }, get look() { return look; }, get motion() { return motion; }, get img() { return img; }, get depth() { return depth; }, get focal() { return focalNow; }, get stats() { return stats; }, effCenter: () => effCenter(), S: () => S, onOrient, recenter,
+  get orient() { return orient; }, decideOrient, gravityAngle, refreshOrient, get rig() { return rig; }, get rigW() { return rigW; }, phys, stepRig, updateWarp, buildWeights, setRig, templateRig, openRigEdit, endRigEdit, rigFromLandmarks, draw: (dt) => { dirty = true; draw(dt || 0.016); } };
 </script>
 </body>
 </html>
