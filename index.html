@@ -98,8 +98,8 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.7</small></h1>
-  <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。人物は体が揺れます。</p>
+  <h1>のぞきフォト<small>試作 v0.8</small></h1>
+  <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
     <button class="btn primary" id="btnSampleChar">人物サンプル</button>
@@ -185,7 +185,7 @@
   <label class="chk"><input type="checkbox" data-k="autoCenter">等倍のときは今の持ち方へゆっくり戻す</label>
   <label class="chk"><input type="checkbox" data-k="invX">立体の左右を反転</label>
   <label class="chk"><input type="checkbox" data-k="invY">立体の上下を反転</label>
-  <label class="chk"><input type="checkbox" data-k="panInv">見渡す向きを反転</label>
+  <label class="chk"><input type="checkbox" data-k="panInv">見渡す向きを反転（標準：向いた方を見る）</label>
   <div class="field"><div class="lab"><span>画面の向きの補正</span></div>
     <select data-k="orient"><option value="auto">自動</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
   <p class="note">傾けた向きと動く向きが90°ずれるときに切り替えます。「情報を表示」に今の判定が出ます。</p>
@@ -231,7 +231,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -248,7 +248,7 @@ $('#ver').textContent = `のぞきフォト 試作 v${VERSION}`;
 // ======================================================================
 const DEFAULTS = {
   parallax: 1.0, pan: 1.2, range: 15, focalAuto: true, focal: 0.6,
-  autoCenter: true, invX: false, invY: false, panInv: false,
+  autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
@@ -258,6 +258,7 @@ let S = { ...DEFAULTS };
 try {
   const saved = JSON.parse(localStorage.getItem(SKEY) || '{}');
   Object.assign(S, saved);
+  if (!saved.panDirectionVersion) S.panInv = true;
   if (Number.isFinite(saved.jiggle)) {
     S.hangGain = saved.hangGain ?? saved.jiggle;
     S.softGain = saved.softGain ?? saved.jiggle;
@@ -322,6 +323,7 @@ in vec2 vBase;
 out vec4 outColor;
 uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge;
 uniform float uEdgeWidth;
+uniform vec2 uViewCenter, uSpan, uGaze;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
 uniform vec2 uTexSize;        // 色の画像の大きさ（px）
 uniform float uFocal, uDInv, uDMin, uDMax, uFMin, uShadow, uProbeMin;
@@ -402,7 +404,10 @@ vec3 wallShade(vec2 uv, float hHit, int L, vec3 c) {
   return mix(c, sc, w);
 }
 void main() {
-  vec2 b = vBase;
+  // 観察位置を中心に、遠くを見る側を縮める。中心を通る光線は動かさない。
+  vec2 offset = vBase - uViewCenter;
+  float projection = (1.0 - abs(uGaze.x) - abs(uGaze.y)) / (1.0 - dot(2.0 * offset / uSpan, uGaze));
+  vec2 b = uViewCenter + offset * projection;
   vec2 gx = dFdx(b), gy = dFdy(b);
   vec3 c;
   if (uLayers == 0) {
@@ -861,20 +866,34 @@ function clampCenter(cx, cy, z) {
 }
 // 傾きで見渡す量。等倍では0、拡大するほど効く
 let heldLook = null;
+let gazeOrigin = { x: 0, y: 0 };
+function gazeDirection(z, relative) {
+  if (rigEdit || z <= 1.02) return [0, 0];
+  const src = relative && heldLook ? heldLook : look;
+  const origin = relative ? gazeOrigin : {x:0,y:0};
+  const gain = smoothstep(1.02, 1.6, z) * S.pan * (S.panInv ? -1 : 1) * (lookSrc === 'マウス' ? -1 : 1);
+  return [clamp((src.x-origin.x)/S.range,-1,1)*gain, -clamp((src.y-origin.y)/S.range,-1,1)*gain];
+}
+function gazeSkew(z) {
+  const [x,y] = gazeDirection(z,false);
+  return [0.15*clamp(x,-1,1),0.15*clamp(y,-1,1)];
+}
 function panOffset(z) {
-  const s = scaleAt(z), L = Math.min(SW, SH);
-  const r = smoothstep(1.02, 1.6, z) * S.pan * (S.panInv ? -1 : 1);
-  const source = heldLook || look;
-  const lx = clamp(source.x / S.range, -1, 1), ly = clamp(source.y / S.range, -1, 1);
-  return [lx * r * L / (s * img.w), -ly * r * L / (s * img.h)];
+  const s = scaleAt(z), [x,y] = gazeDirection(z,true);
+  return [x*Math.max(0,1-SW/(s*img.w)),y*Math.max(0,1-SH/(s*img.h))];
 }
 function effCenter(z = view.zoom) { const p = panOffset(z); return clampCenter(view.ax + p[0], view.ay + p[1], z); }
-function screenToUV(x, y, c, z) { const s = scaleAt(z); return [c[0] + (x - SW / 2) / (s * img.w), c[1] + (y - SH / 2) / (s * img.h)]; }
+function screenToUV(x, y, c, z) {
+  const s = scaleAt(z), [gx,gy] = gazeSkew(z);
+  const k = (1-Math.abs(gx)-Math.abs(gy))/(1-(2*x/SW-1)*gx-(2*y/SH-1)*gy);
+  return [c[0]+k*(x-SW/2)/(s*img.w),c[1]+k*(y-SH/2)/(s*img.h)];
+}
 // 画像上の点uvを画面上の(x, y)に置くよう、ズームzでの基準位置を決める
 function placeUV(uv, x, y, z) {
-  const s = scaleAt(z), p = panOffset(z);
+  const offset = screenToUV(x,y,[0,0],z), p = panOffset(z);
   view.zoom = z;
-  [view.ax, view.ay] = clampCenter(uv[0] - (x - SW / 2) / (s * img.w) - p[0], uv[1] - (y - SH / 2) / (s * img.h) - p[1], z);
+  const c = clampCenter(uv[0]-offset[0],uv[1]-offset[1],z);
+  view.ax=c[0]-p[0]; view.ay=c[1]-p[1];
   dirty = true;
 }
 function resetView() { view.zoom = 1; view.ax = 0.5; view.ay = 0.5; anim = null; recenter(); }
@@ -968,7 +987,12 @@ function gravityRoll() {
   return Math.hypot(sx, sy) < 0.25 ? null : Math.atan2(sx, sy);
 }
 // 今の持ち方を基準にする（基準 = 画面の正面方向を地球座標で記録）
-function recenter() { if (motion.R) motion.w = [motion.R[2], motion.R[5], motion.R[8]]; dirty = true; }
+function recenter() {
+  if (motion.R) motion.w = [motion.R[2], motion.R[5], motion.R[8]];
+  gazeOrigin = { x:0, y:0 };
+  if (heldLook) heldLook = {x:0,y:0};
+  dirty = true;
+}
 async function enableMotion() {
   const DOE = window.DeviceOrientationEvent;
   if (!DOE) { motion.state = 'unsupported'; updateUI(); return; }
@@ -989,8 +1013,8 @@ function disableMotion() {
 }
 
 function rawLook() {
-  const now = performance.now();
-  if (motion.state === 'on' && motion.R && motion.w && now - motion.lastEvt < 1000) {
+  // 静止中にセンサーの通知が途切れても、最後に向いていた方向を保つ。
+  if (motion.state === 'on' && motion.R && motion.w) {
     const R = motion.R, w = motion.w;
     // 基準の正面方向を今の端末座標で見る（= 目の位置のずれ）
     const vx = R[0] * w[0] + R[3] * w[1] + R[6] * w[2];
@@ -1050,7 +1074,8 @@ function draw(dt) {
   }
   const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
   const lay = layersOn();
-  const key = [c[0], c[1], spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
+  const skew = gazeSkew(view.zoom);
+  const key = [c[0], c[1], ...skew, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -1069,6 +1094,7 @@ function draw(dt) {
   gl.uniform1f(u.uProbeMin, 3 / (lay ? layer.res : depth ? Math.max(depth.w, depth.h) : 1024));
   gl.uniform1f(u.uFMin, lay ? clamp((S.depthInvert ? 1 - layer.fMax : layer.fMin) - 0.01, dMin, dMax) : dMin);
   gl.uniform2f(u.uTL, c[0] - spanX / 2, c[1] - spanY / 2); gl.uniform2f(u.uSpan, spanX, spanY);
+  gl.uniform2f(u.uViewCenter,c[0],c[1]); gl.uniform2f(u.uGaze,skew[0],skew[1]);
   gl.uniform2f(u.uPar, parX, parY); gl.uniform1f(u.uFocal, focalNow);
   gl.uniform1f(u.uDInv, S.depthInvert ? 1 : 0); gl.uniform1f(u.uDMin, dMin); gl.uniform1f(u.uDMax, dMax);
   gl.uniform1i(u.uSteps, steps); gl.uniform1i(u.uMode, mode); gl.uniform3f(u.uBg, 0.04, 0.04, 0.047);
@@ -1126,7 +1152,10 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!img) return;
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (!rigEdit && ptrs.size === 1) heldLook = { x: look.x, y: look.y };
+  if (!rigEdit && ptrs.size === 1) {
+    [view.ax,view.ay] = effCenter();
+    heldLook = gazeOrigin = {x:look.x,y:look.y};
+  }
   anim = null;
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
   if (rigEdit && ptrs.size === 1) {
@@ -1163,9 +1192,7 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (g?.type === 'pan' && ptrs.size === 1) {
     if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 8) g.moved = true;
     if (g.moved) {
-      const s = scaleAt(view.zoom);
-      view.ax -= (e.clientX - g.x) / (s * img.w); view.ay -= (e.clientY - g.y) / (s * img.h);
-      [view.ax, view.ay] = clampCenter(view.ax, view.ay, view.zoom);
+      placeUV(screenToUV(g.x,g.y,effCenter(),view.zoom),e.clientX,e.clientY,view.zoom);
       dirty = true;
     }
     g.x = e.clientX; g.y = e.clientY;
@@ -1180,8 +1207,8 @@ function pointerEnd(e) {
   ptrs.delete(e.pointerId);
   if (!ptrs.size && heldLook) {
     const center = effCenter(); heldLook = null;
-    const p = panOffset(view.zoom);
-    view.ax = center[0] - p[0]; view.ay = center[1] - p[1];
+    gazeOrigin = {x:look.x,y:look.y};
+    [view.ax,view.ay] = center;
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
   if (g?.type === 'joint') saveRig();
