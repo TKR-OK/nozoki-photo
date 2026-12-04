@@ -95,7 +95,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.3</small></h1>
+  <h1>のぞきフォト<small>試作 v0.4</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。人物は体が揺れます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -128,7 +128,7 @@
 <div id="rigbar" hidden>
   <div class="hint" id="rigHint"></div>
   <div class="row">
-    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button></span>
+    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button><button class="btn" data-emode="cut">切り抜き</button></span>
     <button class="btn" id="btnFit">全体を表示</button>
     <button class="btn primary" id="btnRigDone">完了</button>
   </div>
@@ -146,6 +146,14 @@
     <span class="grp">太さ<input type="range" id="brushSize" min="8" max="160" step="1" value="44"></span>
     <button class="btn" id="btnUndo">戻す</button>
     <button class="btn" id="btnClearMask">全部消す</button>
+  </div>
+  <div class="row" id="cutTools" hidden>
+    <button class="btn" id="btnCutAuto">深度から自動</button>
+    <span class="grp">境目の深さ<input type="range" id="cutThr" min="0.02" max="0.98" step="0.01" value="0.5"><output id="cutThrOut"></output></span>
+    <span class="seg" id="cutMat"><button class="btn" data-cmat="add">足す</button><button class="btn" data-cmat="sub">削る</button></span>
+    <span class="grp">太さ<input type="range" id="cutSize" min="8" max="160" step="1" value="44"></span>
+    <button class="btn" id="btnCutUndo">戻す</button>
+    <button class="btn" id="btnCutClear">切り抜きをやめる</button>
   </div>
 </div>
 
@@ -183,6 +191,12 @@
   <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
   <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p>
 
+  <h3>切り抜きと影</h3>
+  <label class="chk"><input type="checkbox" data-k="cutOn">人物を切り抜いて、背景を固定する（「動き」→「切り抜き」で範囲を作った画像）</label>
+  <div class="field"><div class="lab"><span>影の濃さ</span><output></output></div>
+    <input type="range" data-k="shadow" min="0" max="1" step="0.05"></div>
+  <p class="note">傾けたときに見える、人物の後ろや段差のすき間の色です。背景側の縁の色をぼかしながら、奥ほど暗くして影のように見せます。0にすると暗くしません。</p>
+
   <h3>画像</h3>
   <div class="field"><div class="lab"><span>表示用の最大サイズ（長辺）</span></div>
     <select data-k="maxSide"><option value="2048">2048px</option><option value="4096">4096px</option><option value="6144">6144px</option><option value="8192">8192px</option></select></div>
@@ -205,7 +219,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -225,7 +239,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: false,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, jiggle: 1.0,
+  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, jiggle: 1.0, cutOn: true, shadow: 0.7,
 };
 const SKEY = 'nozoki.settings.v1';
 let S = { ...DEFAULTS };
@@ -256,7 +270,7 @@ function onSettingChanged(k) {
   if (k === 'estBackend' && est) { try { est.pipe.dispose?.(); } catch {} est = null; }
   if (k === 'focalAuto') $('#focalRange').disabled = S.focalAuto;
   if (k === 'orient') { orient.until = performance.now() + 3000; refreshOrient(); }
-  if (k === 'rigOn') { resetPhys(); updateUI(); }
+  if (k === 'rigOn' || k === 'cutOn') { resetPhys(); updateUI(); }
   dirty = true;
 }
 
@@ -286,46 +300,113 @@ const FS = `#version 300 es
 precision highp float;
 in vec2 vBase;
 out vec4 outColor;
-uniform sampler2D uColor, uDepth, uWarp;
+uniform sampler2D uColor, uDepth, uWarp, uFill;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
-uniform float uFocal, uDInv, uDMin, uDMax;
-uniform int uSteps, uMode, uWarpOn;
+uniform vec2 uTexSize;        // 色の画像の大きさ（px）
+uniform float uFocal, uDInv, uDMin, uDMax, uFMin, uShadow, uProbeMin;
+uniform int uSteps, uMode, uWarpOn, uLayers;
 uniform vec3 uBg;
-// 体の揺れ：表示する点が元画像のどこから来るか（色と深度を同じだけずらす）
-vec2 Wp(vec2 p) { return uWarpOn == 1 ? p + textureLod(uWarp, p, 0.0).rg : p; }
-float D(vec2 p) { float d = textureLod(uDepth, Wp(p), 0.0).r; return mix(d, 1.0 - d, uDInv); }
+float dv(float d) { return mix(d, 1.0 - d, uDInv); }
+// 体の揺れ：表示する点が元画像のどこから来るか（色と深度を同じだけずらす）。rg=人物（切り抜きなしなら全体）、ba=背景
+vec2 Wl(vec2 p, int L) {
+  if (uWarpOn == 0) return p;
+  vec4 w = textureLod(uWarp, p, 0.0);
+  return p + (L == 2 ? w.ba : w.rg);
+}
+// 奥行き。L=0：1枚のまま、L=1：切り抜いた人物（人物でない所は -1）、L=2：背景（人物の後ろは埋めたもの）
+// 切り抜きがあるとき uDepth は r=奥行き, g=人物, b=背景の奥行き, a=背景の穴（埋めた色を使う割合）
+float Dl(vec2 p, int L) {
+  vec4 t = textureLod(uDepth, Wl(p, L), 0.0);
+  if (L == 2) return dv(t.b);
+  if (L == 1) return t.g > 0.5 ? dv(t.r) : -1.0;
+  return dv(t.r);
+}
 vec2 P(vec2 b, float h) { return b - uPar * (uFocal - h); }
+// 光線を手前から奥へ進めて、面に当たる高さを求める（ピクセルごとに調べるので拡大しても崩れない）
+// L=1 で人物に横から入ったときは当たりにせず、人物の後ろを通り抜ける
+float march(vec2 b, int L, float hTop, float hBot, int n) {
+  float hPrev = hTop, sPrev = Dl(P(b, hTop), L), dPrev = hTop - sPrev;
+  for (int i = 1; i <= 96; i++) {
+    if (i > n) break;
+    float h = mix(hTop, hBot, float(i) / float(n));
+    float s = Dl(P(b, h), L), dc = h - s;
+    bool hit = dc <= 0.0;
+    if (hit && L == 1) {
+      if (sPrev < -0.5) {
+        // 人物の外から中へ入った：入った所の高さが面より上なら上から当たる、下なら横から入ったので通り抜ける
+        float ho = hPrev, hn = h;
+        for (int k = 0; k < 5; k++) { float hm = 0.5 * (ho + hn); if (Dl(P(b, hm), 1) > -0.5) hn = hm; else ho = hm; }
+        float de = hn - Dl(P(b, hn), 1);
+        hit = de > 0.0;
+        if (hit) { hPrev = hn; dPrev = de; }
+      } else hit = dPrev > 0.0;
+    }
+    if (hit) {
+      float hi = hPrev, lo = h, dHi = dPrev, dLo = dc;
+      for (int k = 0; k < 4; k++) {
+        float hm = mix(hi, lo, dHi / max(dHi - dLo, 1e-5));
+        float dm = hm - Dl(P(b, hm), L);
+        if (dm > 0.0) { hi = hm; dHi = dm; } else { lo = hm; dLo = dm; }
+      }
+      return mix(hi, lo, dHi / max(dHi - dLo, 1e-5));
+    }
+    hPrev = h; sPrev = s; dPrev = dc;
+  }
+  return L == 1 ? -9.0 : hBot;
+}
+vec3 colorAt(vec2 q, vec2 gx, vec2 gy) { vec4 t = textureGrad(uColor, q, gx, gy); return mix(uBg, t.rgb, t.a); }
+// 段差のすき間（光線が段差の壁に当たった所）：引き伸ばされた色の代わりに、背景側の縁の色をぼかしながら、
+// 手前の物に近いほど暗くして影に見せる
+vec3 wallShade(vec2 uv, float hHit, int L, vec3 c) {
+  float pl = length(uPar);
+  if (pl < 1e-7 || uShadow <= 0.0) return c;
+  vec2 nd = uPar / pl;                    // 背景側（光線が来た側）
+  float tmax = max(uTexSize.x, uTexSize.y);
+  float off = max(pl * 0.25 * (uDMax - uDMin), uProbeMin);
+  float dB = Dl(uv + nd * off, L), dF = Dl(uv - nd * off, L), jump = dF - dB;
+  if (dB < -0.5 || jump < 0.04) return c;
+  float t = clamp((hHit - dB) / jump, 0.0, 1.0);   // 0：背景の高さ、1：手前の物の高さ
+  float w = smoothstep(0.04, 0.1, jump) * (1.0 - smoothstep(0.86, 0.97, t));
+  if (w <= 0.0) return c;
+  float lod = mix(0.5, clamp(log2(max(pl * jump * tmax, 1.0)), 0.5, 6.0), t);   // 手前ほど強くぼかす
+  vec4 s = textureLod(uColor, Wl(uv + nd * (off + exp2(lod) / tmax), L), lod);
+  vec3 sc = mix(uBg, s.rgb, s.a) * (1.0 - uShadow * smoothstep(0.0, 1.0, t));
+  return mix(c, sc, w);
+}
 void main() {
   vec2 b = vBase;
   vec2 gx = dFdx(b), gy = dFdy(b);
-  vec2 uv = b;
-  if (uSteps > 0) {
-    float hPrev = uDMax;
-    float dPrev = hPrev - D(P(b, hPrev));
-    float hHit = uDMin;
-    float n = float(uSteps);
-    for (int i = 1; i <= 96; i++) {
-      if (i > uSteps) break;
-      float h = mix(uDMax, uDMin, float(i) / n);
-      float dc = h - D(P(b, h));
-      if (dc <= 0.0) {
-        float hi = hPrev, lo = h, dHi = dPrev, dLo = dc;
-        for (int k = 0; k < 4; k++) {
-          float hm = mix(hi, lo, dHi / max(dHi - dLo, 1e-5));
-          float dm = hm - D(P(b, hm));
-          if (dm > 0.0) { hi = hm; dHi = dm; } else { lo = hm; dLo = dm; }
-        }
-        hHit = mix(hi, lo, dHi / max(dHi - dLo, 1e-5));
-        break;
+  vec3 c;
+  if (uLayers == 0) {
+    float h = uDMin; vec2 uv = b;
+    if (uSteps > 0) { h = march(b, 0, uDMax, uDMin, uSteps); uv = P(b, h); }
+    if (uMode == 1) c = vec3(Dl(uv, 0));
+    else { c = colorAt(Wl(uv, 0), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
+  } else {
+    // 人物の層
+    float hF; vec2 uvF = b;
+    if (uSteps > 0) {
+      int nF = int(ceil(float(uSteps) * (uDMax - uFMin) / max(uDMax - uDMin, 1e-4))) + 2;
+      hF = march(b, 1, uDMax, uFMin, nF); uvF = P(b, hF);
+    } else hF = Dl(b, 1);
+    if (hF > -0.5) {
+      if (uMode == 1) c = vec3(hF);
+      else { c = colorAt(Wl(uvF, 1), gx, gy); if (uSteps > 0) c = wallShade(uvF, hF, 1, c); }
+    } else {
+      // 背景の層（固定）。人物の後ろは、縁の色を内側へぼかして広げ、奥ほど暗くした色
+      float hB = uDMin; vec2 uvB = b;
+      if (uSteps > 0) { hB = march(b, 2, uDMax, uDMin, uSteps); uvB = P(b, hB); }
+      vec2 q = Wl(uvB, 2);
+      if (uMode == 1) c = vec3(Dl(uvB, 2));
+      else {
+        float hole = textureLod(uDepth, q, 0.0).a;
+        vec4 f = textureLod(uFill, q, 0.0);
+        c = mix(colorAt(q, gx, gy), f.rgb * (1.0 - uShadow * f.a), hole);
+        if (uSteps > 0) c = wallShade(uvB, hB, 2, c);
       }
-      hPrev = h; dPrev = dc;
     }
-    uv = P(b, hHit);
   }
   bool outside = any(lessThan(b, vec2(0.0))) || any(greaterThan(b, vec2(1.0)));
-  vec3 c;
-  if (uMode == 1) c = vec3(D(uv));
-  else { vec4 t = textureGrad(uColor, Wp(uv), gx, gy); c = mix(uBg, t.rgb, t.a); }
   outColor = vec4(outside ? uBg : c, 1.0);
 }`;
 
@@ -376,6 +457,12 @@ function makeTex(src, { mip = false, w = 0, h = 0, raw = false } = {}) {
 const flatDepth = makeTex(null, { w: 1, h: 1 });
 gl.bindTexture(gl.TEXTURE_2D, flatDepth);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+// 計算で作ったデータ（RGBA 8bit）をそのままテクスチャにする
+function rawTex(data, w, h) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  setParams(false); return t;
+}
 
 function drawToCanvas(src, w, h) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -415,6 +502,7 @@ let mode = 0;      // 0: 通常, 1: 深度表示
 let dirty = true;
 
 function setColor(src, w, h, name) {
+  if (!img || img.src !== src) dropCut();   // 別の画像：前の画像の切り抜きは使わない
   const up = uploadColor(src, w, h);
   if (img) gl.deleteTexture(img.tex);
   img = { ...up, src, srcW: w, srcH: h, name };
@@ -432,9 +520,10 @@ function setDepth(src, w, h, label) {
   if (depth) gl.deleteTexture(depth.tex);
   depth = { tex, w, h, small, sw, sh, min: mn, max: mx, label, src };
   if (img && Math.abs(w / h - img.srcW / img.srcH) > 0.02) toast('深度マップと画像の縦横比が違います。\n引き伸ばして重ねています。', 3500);
+  if (cut) buildLayers();   // 背景の奥行きを作り直す
   dirty = true; updateUI();
 }
-function clearDepth() { if (depth) gl.deleteTexture(depth.tex); depth = null; dirty = true; updateUI(); }
+function clearDepth() { if (depth) gl.deleteTexture(depth.tex); depth = null; if (cut) buildLayers(); dirty = true; updateUI(); }
 function depthRange() {
   if (!depth) return [0, 1];
   const lo = S.depthInvert ? 1 - depth.max : depth.min, hi = S.depthInvert ? 1 - depth.min : depth.max;
@@ -702,7 +791,7 @@ function loadCharSample() {
       setColor(colC, colC.width, colC.height, 'sample-char.png');
       setDepth(depC, depC.width, depC.height, '人物サンプル（正確な深度）');
       const j = {}; for (const n of JN) j[n] = [CHAR_RIG[n][0] / colC.width, CHAR_RIG[n][1] / colC.height];
-      loadMotion('sample-char', { v: 1, j, parts: { head: true, body: true, arms: true, legs: true }, src: 'サンプル' }, makeCharMask);
+      loadMotion('sample-char', { v: 1, j, parts: { head: true, body: true, arms: true, legs: true }, src: 'サンプル' }, makeCharMask, () => autoCut(0.57)?.m);
       stats.est = null; resetView(); enterViewer();
     } catch (e) { console.error(e); toast(String(e), 4000); }
     finally { unbusy(); }
@@ -920,7 +1009,8 @@ function draw(dt) {
     steps = spanPx < 0.3 ? 0 : clamp(Math.ceil(spanPx / 2), 6, 64);
   }
   const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
-  const key = [c[0], c[1], spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1].map((v) => v.toFixed(5)).join();
+  const lay = layersOn();
+  const key = [c[0], c[1], spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -929,9 +1019,13 @@ function draw(dt) {
   const u = mainProg.u;
   gl.useProgram(mainProg.p);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img.tex); gl.uniform1i(u.uColor, 0);
-  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.tex : depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, warpOn ? warpTex : flatDepth); gl.uniform1i(u.uWarp, 2);
-  gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.fill : flatDepth); gl.uniform1i(u.uFill, 3);
+  gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
+  gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
+  gl.uniform1f(u.uProbeMin, 3 / (lay ? layer.res : depth ? Math.max(depth.w, depth.h) : 1024));
+  gl.uniform1f(u.uFMin, lay ? clamp((S.depthInvert ? 1 - layer.fMax : layer.fMin) - 0.01, dMin, dMax) : dMin);
   gl.uniform2f(u.uTL, c[0] - spanX / 2, c[1] - spanY / 2); gl.uniform2f(u.uSpan, spanX, spanY);
   gl.uniform2f(u.uPar, parX, parY); gl.uniform1f(u.uFocal, focalNow);
   gl.uniform1f(u.uDInv, S.depthInvert ? 1 : 0); gl.uniform1f(u.uDMin, dMin); gl.uniform1f(u.uDMax, dMax);
@@ -971,6 +1065,7 @@ function hudText() {
     `センサー ${motion.state}${motion.err ? ' ' + motion.err : ''}${motion.acc ? ' ／ 加速あり' : ''}`,
     `画面の向き ${orient.angle}°（${orient.src}）／ OS ${orient.rep ?? '-'}° ／ 重力 ${orient.grav ?? '-'}°${isIOS ? ' ／ iOS' : ''}`,
     rig ? `動き ${S.rigOn ? 'オン' : 'オフ'}（${rig.src}）／ 頭 ${deg(phys.th[1])}° 腕 ${deg(phys.th[2])}°・${deg(phys.th[4])}° ／ 回転 ${deg(phys.roll)}°` : '動き 骨格なし',
+    layer ? `切り抜き ${S.cutOn ? 'オン' : 'オフ'}（人物 ${(layer.area * 100).toFixed(0)}% ／ 作成 ${layer.ms}ms）` : '切り抜き なし',
     rigW ? `縦揺れ ${(phys.bob * 1000).toFixed(1)} 頭 ${(phys.hy * 1000).toFixed(1)}（画像の高さの1/1000）／ 塗った範囲 ${rigW.comps.length}か所${rigW.comps.length ? ` 振れ ${Math.max(...rigW.comps.map((c) => Math.hypot(c.x, c.y) / c.Dmax)).toFixed(2)}` : ''}` : '',
     img ? `拡大 ${view.zoom.toFixed(2)}倍 ／ 焦点 ${focalNow.toFixed(2)} ／ 探索 ${lastSteps}段` : '',
     img ? `画像 ${img.srcW}×${img.srcH} → 表示 ${img.w}×${img.h}` : '',
@@ -992,7 +1087,7 @@ canvas.addEventListener('pointerdown', (e) => {
   anim = null;
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
   if (rigEdit && ptrs.size === 1) {
-    if (editMode === 'paint' && !(e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey))) { startPaint(e.clientX, e.clientY); return; }
+    if (editMode !== 'bone' && !(e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey))) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
     if (n) { const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true }; return; }
   }
@@ -1015,7 +1110,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (!ptrs.has(e.pointerId) || !img) return;
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (g?.type === 'paint' && ptrs.size === 1) {
-    const p = maskPt(e.clientX, e.clientY); paintSeg(g.last, p); g.last = p;
+    movePaint(e.clientX, e.clientY);
   } else if (g?.type === 'joint' && ptrs.size === 1 && rig) {
     const uv = screenToUV(e.clientX + g.ox, e.clientY + g.oy, effCenter(), view.zoom);
     rig.j[g.name] = [clamp(uv[0], -0.8, 1.8), clamp(uv[1], -0.8, 1.8)];
@@ -1244,73 +1339,321 @@ function resetPhys() {
 }
 function setRig(r) { endRigEdit(false); rig = r || null; resetPhys(); buildWeights(); updateUI(); }
 
-// ---- 揺れる範囲（ブラシで塗る）
-// 色で種類を分ける。橙＝髪・布（上の端を固定して下ほど揺れる）、水色＝やわらか（まわりを固定して中ほど揺れる）
-const MKEY = 'nozoki.mask.';
+// ---- 塗った範囲（揺れる範囲・切り抜き）。どちらも画像と同じ縦横比のキャンバスに塗り、画像ごとに保存する
+// 揺れる範囲は色で種類を分ける。橙＝髪・布（上の端を固定して下ほど揺れる）、水色＝やわらか（まわりを固定して中ほど揺れる）
+const MKEY = 'nozoki.mask.', CKEY = 'nozoki.cut.';
 const MAT_COLOR = { hang: '#ff9628', soft: '#46c8ff' };
 let mask = null, maskUndo = [], maskTimer = 0, cursor = null;
-const brush = { mat: 'hang', size: 44 };
-function newMask() {   // 画像と同じ縦横比、長辺512
-  const asp = img.srcW / img.srcH, L = 512;
+let cut = null, cutUndo = [], cutTimer = 0, cutChanged = false, layer = null;
+const brush = { mat: 'hang', cmat: 'add', size: 44 };
+function newCanvasMask(L) {   // 長辺 L
+  const asp = img.srcW / img.srcH;
   const w = asp >= 1 ? L : Math.max(8, Math.round(L * asp)), h = asp >= 1 ? Math.max(8, Math.round(L / asp)) : L;
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   return { cv, ctx: cv.getContext('2d', { willReadFrequently: true }), w, h };
 }
-function maskEmpty(m) {
+const newMask = () => newCanvasMask(512);
+const newCut = () => newCanvasMask(1024);
+function canvasEmpty(m) {
   const d = m.ctx.getImageData(0, 0, m.w, m.h).data;
   for (let i = 3; i < d.length; i += 4) if (d[i] > 8) return false;
   return true;
 }
 // 全部消したときは 'none' を残す（サンプルの既定の範囲に戻らないように）
-function saveMask() {
-  clearTimeout(maskTimer);
+function saveCanvasMask(prefix, m) {
   if (!imgKey) return;
   try {
-    if (!mask) localStorage.removeItem(MKEY + imgKey);
-    else localStorage.setItem(MKEY + imgKey, maskEmpty(mask) ? 'none' : mask.cv.toDataURL('image/png'));
-  } catch { toast('揺れる範囲を保存できませんでした（保存容量の不足）', 3500); }
+    if (!m) localStorage.removeItem(prefix + imgKey);
+    else localStorage.setItem(prefix + imgKey, canvasEmpty(m) ? 'none' : m.cv.toDataURL('image/png'));
+  } catch { toast('塗った範囲を保存できませんでした（保存容量の不足）', 3500); }
 }
+function saveMask() { clearTimeout(maskTimer); saveCanvasMask(MKEY, mask); }
+function saveCut() { clearTimeout(cutTimer); saveCanvasMask(CKEY, cut); }
 const saveMaskSoon = () => { clearTimeout(maskTimer); maskTimer = setTimeout(saveMask, 700); };
+const saveCutSoon = () => { cutChanged = true; clearTimeout(cutTimer); cutTimer = setTimeout(saveCut, 700); };
 // 戻り値：保存なし → undefined、消した → null
-async function loadMask(key) {
-  let s = null; try { s = localStorage.getItem(MKEY + key); } catch {}
+async function loadCanvasMask(prefix, key, L) {
+  let s = null; try { s = localStorage.getItem(prefix + key); } catch {}
   if (s == null) return undefined;
   if (s === 'none' || !img) return null;
   const im = new Image(); im.src = s;
   try { await im.decode(); } catch { return undefined; }
   if (!img) return null;
-  const m = newMask(); m.ctx.drawImage(im, 0, 0, m.w, m.h); return m;
+  const m = newCanvasMask(L); m.ctx.drawImage(im, 0, 0, m.w, m.h); return m;
 }
-// 画像を開いたときに、その画像の骨格と揺れる範囲を読む（保存がなければ既定のもの）
-async function loadMotion(key, defRig = null, defMask = null) {
-  imgKey = key; mask = null; maskUndo = [];
+// 画像を開いたときに、その画像の骨格・揺れる範囲・切り抜きを読む（保存がなければ既定のもの）
+async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
+  imgKey = key; mask = null; maskUndo = []; dropCut();
   const r = loadRig(key); setRig(r === undefined ? defRig : r);
-  let m = await loadMask(key);
+  let m = await loadCanvasMask(MKEY, key, 512), c = await loadCanvasMask(CKEY, key, 1024);
   if (imgKey !== key) return;
   if (m === undefined) m = defMask ? defMask() : null;
-  if (m) { mask = m; resetPhys(); buildWeights(); updateUI(); }
+  if (c === undefined) c = defCut ? defCut() : null;
+  mask = m; cut = c;
+  if (cut) buildLayers();
+  if (mask || cut) { resetPhys(); buildWeights(); updateUI(); }
 }
-function maskPt(x, y) { const uv = screenToUV(x, y, effCenter(), view.zoom); return [uv[0] * mask.w, uv[1] * mask.h]; }
-function paintSeg(a, b) {
-  const x = mask.ctx, r = Math.max(0.7, brush.size / 2 / (scaleAt(view.zoom) * img.w) * mask.w);
+// 塗る先：「揺れる範囲」か「切り抜き」
+function paintTarget() {
+  if (editMode === 'cut') return { get m() { return cut; }, set m(v) { cut = v; }, undo: cutUndo, max: 6, mk: newCut,
+    color: brush.cmat === 'sub' ? null : '#ffffff', save: saveCutSoon };
+  return { get m() { return mask; }, set m(v) { mask = v; }, undo: maskUndo, max: 12, mk: newMask,
+    color: brush.mat === 'erase' ? null : MAT_COLOR[brush.mat], save: saveMaskSoon };
+}
+function paintPt(m, x, y) { const uv = screenToUV(x, y, effCenter(), view.zoom); return [uv[0] * m.w, uv[1] * m.h]; }
+function paintSeg(T, a, b) {
+  const m = T.m, x = m.ctx, r = Math.max(0.7, brush.size / 2 / (scaleAt(view.zoom) * img.w) * m.w);
   x.save(); x.setTransform(1, 0, 0, 1, 0, 0);
-  x.globalCompositeOperation = brush.mat === 'erase' ? 'destination-out' : 'source-over';
-  x.strokeStyle = brush.mat === 'erase' ? '#000' : MAT_COLOR[brush.mat];
+  x.globalCompositeOperation = T.color ? 'source-over' : 'destination-out';
+  x.strokeStyle = T.color || '#000';
   x.lineWidth = r * 2; x.lineCap = 'round'; x.lineJoin = 'round';
   x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0] + 0.01, b[1]); x.stroke();
   x.restore();
 }
-function pushUndo() { maskUndo.push(mask.ctx.getImageData(0, 0, mask.w, mask.h)); if (maskUndo.length > 12) maskUndo.shift(); }
-function startPaint(x, y) {
-  if (!mask) mask = newMask();
-  pushUndo();
-  const p = maskPt(x, y); g = { type: 'paint', last: p, t: performance.now() }; paintSeg(p, p);
+function pushUndo(T) {
+  const d = T.m.ctx.getImageData(0, 0, T.m.w, T.m.h);
+  if (T.undo === cutUndo) d.thr = $('#cutThr').value;   // 境目の深さの表示も戻せるように
+  T.undo.push(d); if (T.undo.length > T.max) T.undo.shift();
 }
+function undoPaint(T) {
+  if (!T.m || !T.undo.length) return;
+  const d = T.undo.pop(); T.m.ctx.putImageData(d, 0, 0);
+  if (d.thr != null) { $('#cutThr').value = d.thr; $('#cutThrOut').textContent = Number(d.thr).toFixed(2); }
+  T.save(); updateRigBar();
+}
+function clearPaint(T) { if (!T.m) return; pushUndo(T); T.m.ctx.clearRect(0, 0, T.m.w, T.m.h); T.save(); updateRigBar(); }
+function startPaint(x, y) {
+  const T = paintTarget(); if (!T.m) T.m = T.mk();
+  pushUndo(T);
+  const p = paintPt(T.m, x, y); g = { type: 'paint', T, last: p, t: performance.now() }; paintSeg(T, p, p);
+}
+function movePaint(x, y) { const p = paintPt(g.T.m, x, y); paintSeg(g.T, g.last, p); g.last = p; }
 // cancel：2本目の指が来たとき。塗り始めて間もないなら取り消す
 function endPaint(cancel) {
   if (g?.type !== 'paint') return;
-  if (cancel && performance.now() - g.t < 350 && maskUndo.length) mask.ctx.putImageData(maskUndo.pop(), 0, 0);
-  g = null; saveMaskSoon(); updateRigBar();
+  const T = g.T;
+  if (cancel && performance.now() - g.t < 350 && T.undo.length) T.m.ctx.putImageData(T.undo.pop(), 0, 0);
+  g = null; T.save(); updateRigBar();
+}
+
+// ---- 切り抜き：人物と背景を2つの層に分ける
+function dropCut() { cut = null; cutUndo = []; cutChanged = false; freeLayer(); }
+function freeLayer() { if (layer) { gl.deleteTexture(layer.tex); gl.deleteTexture(layer.fill); } layer = null; dirty = true; }
+const layersOn = () => !!(layer && S.cutOn);
+// 深度から人物の範囲を作る。thr：これより手前を人物とする（省略すると自動）
+function cutThreshold(v, W, H) {
+  const at = (u, y) => v[clamp(Math.floor(y * H), 0, H - 1) * W + clamp(Math.floor(u * W), 0, W - 1)];
+  const edge = [];   // 背景：画像の上と左右の縁
+  for (let x = 0; x < W; x += 4) edge.push(v[x]);
+  for (let y = 0; y < H * 0.8; y += 4) edge.push(v[y * W], v[y * W + W - 1]);
+  edge.sort((a, b) => a - b);
+  const bd = edge[Math.floor(edge.length * 0.5)];
+  let near;   // 人物：骨格の胴のあたり（骨格がなければ画像の中央付近の手前側）
+  if (rig) near = ['neck', 'chest', 'pelvis', 'shoA', 'shoB'].map((n) => at(rig.j[n][0], rig.j[n][1]));
+  else { near = []; for (let y = 0.3; y <= 0.7; y += 0.05) for (let x = 0.35; x <= 0.65; x += 0.05) near.push(at(x, y)); }
+  near.sort((a, b) => a - b);
+  const pd = near[Math.floor(near.length * 0.6)];
+  return clamp(bd + 0.65 * (pd - bd), 0.02, 0.98);
+}
+function autoCut(thr) {
+  if (!depth || !img) return null;
+  const m = newCut(), W = m.w, H = m.h, N = W * H;
+  const d = drawToCanvas(depth.src, W, H).getContext('2d').getImageData(0, 0, W, H).data, v = new Float32Array(N);
+  for (let i = 0; i < N; i++) { const x = d[i * 4] / 255; v[i] = S.depthInvert ? 1 - x : x; }
+  if (thr == null) thr = cutThreshold(v, W, H);
+  // しきい値より手前の所を、つながった塊に分ける
+  const lab = new Int32Array(N).fill(-1), st = new Int32Array(N), sizes = [];
+  for (let s = 0; s < N; s++) {
+    if (lab[s] >= 0 || v[s] <= thr) continue;
+    const id = sizes.length; let top = 0, n = 0; st[top++] = s; lab[s] = id;
+    while (top) {
+      const c = st[--top], i = c % W; n++;
+      if (i > 0 && lab[c - 1] < 0 && v[c - 1] > thr) { lab[c - 1] = id; st[top++] = c - 1; }
+      if (i < W - 1 && lab[c + 1] < 0 && v[c + 1] > thr) { lab[c + 1] = id; st[top++] = c + 1; }
+      if (c >= W && lab[c - W] < 0 && v[c - W] > thr) { lab[c - W] = id; st[top++] = c - W; }
+      if (c < N - W && lab[c + W] < 0 && v[c + W] > thr) { lab[c + W] = id; st[top++] = c + W; }
+    }
+    sizes.push(n);
+  }
+  // 残す塊：骨格の点が乗っている塊。骨格がなければ一番大きい塊（と、その3割以上の大きさの塊）
+  const keep = new Uint8Array(sizes.length); let any = false;
+  if (rig) for (const n of JN) {
+    if (!rig.parts[PART_OF[n]]) continue;
+    const [u, y] = rig.j[n]; if (u < 0 || u >= 1 || y < 0 || y >= 1) continue;
+    const id = lab[Math.floor(y * H) * W + Math.floor(u * W)]; if (id >= 0) { keep[id] = 1; any = true; }
+  }
+  if (!any) { let mx = 0; for (const s of sizes) mx = Math.max(mx, s); sizes.forEach((s, i) => { if (s >= mx * 0.3) keep[i] = 1; }); }
+  const B = new Uint8Array(N); for (let i = 0; i < N; i++) B[i] = lab[i] >= 0 && keep[lab[i]] ? 1 : 0;
+  // 人物の中の小さな穴を埋める（画像の端に触れない、小さな背景の塊）
+  lab.fill(-1);
+  for (let s = 0; s < N; s++) {
+    if (B[s] || lab[s] >= 0) continue;
+    let top = 0, n = 0, border = false; st[top++] = s; lab[s] = 1; const cells = [];
+    while (top) {
+      const c = st[--top], i = c % W; n++; if (n < N * 0.002) cells.push(c);
+      if (i === 0 || i === W - 1 || c < W || c >= N - W) border = true;
+      if (i > 0 && !B[c - 1] && lab[c - 1] < 0) { lab[c - 1] = 1; st[top++] = c - 1; }
+      if (i < W - 1 && !B[c + 1] && lab[c + 1] < 0) { lab[c + 1] = 1; st[top++] = c + 1; }
+      if (c >= W && !B[c - W] && lab[c - W] < 0) { lab[c - W] = 1; st[top++] = c - W; }
+      if (c < N - W && !B[c + W] && lab[c + W] < 0) { lab[c + W] = 1; st[top++] = c + W; }
+    }
+    if (!border && n < N * 0.002) for (const c of cells) B[c] = 1;
+  }
+  // 縁を少しなめらかに
+  const out = m.ctx.createImageData(W, H), o = out.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let s = 0, k = 0;
+    for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= H) continue; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= W) continue; s += B[yy * W + xx]; k++; } }
+    const p = (y * W + x) * 4; o[p] = o[p + 1] = o[p + 2] = 255; o[p + 3] = Math.round(255 * s / k);
+  }
+  m.ctx.putImageData(out, 0, 0);
+  return { m, thr };
+}
+// ---- 2層を作るための画像処理
+function boxBlur(a, W, H, r) {   // 縦横に分けた平均（半径 r）
+  const t = new Float32Array(a.length), o = new Float32Array(a.length);
+  for (let y = 0; y < H; y++) { let s = 0, n = 0; const row = y * W;
+    for (let x = -r; x < W; x++) {
+      if (x + r < W) { s += a[row + x + r]; n++; }
+      if (x - r - 1 >= 0) { s -= a[row + x - r - 1]; n--; }
+      if (x >= 0) t[row + x] = s / n;
+    } }
+  for (let x = 0; x < W; x++) { let s = 0, n = 0;
+    for (let y = -r; y < H; y++) {
+      if (y + r < H) { s += t[(y + r) * W + x]; n++; }
+      if (y - r - 1 >= 0) { s -= t[(y - r - 1) * W + x]; n--; }
+      if (y >= 0) o[y * W + x] = s / n;
+    } }
+  return o;
+}
+function dilate(a, W, H, r) {   // 最大値で広げる（半径 r の正方形）
+  const t = new Float32Array(a.length), o = new Float32Array(a.length);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let m = 0; for (let k = Math.max(0, x - r); k <= Math.min(W - 1, x + r); k++) m = Math.max(m, a[y * W + k]); t[y * W + x] = m; }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let m = 0; for (let k = Math.max(0, y - r); k <= Math.min(H - 1, y + r); k++) m = Math.max(m, t[k * W + x]); o[y * W + x] = m; }
+  return o;
+}
+function chamfer(hole, W, H) {   // 穴の中の各点から、穴の外までの距離
+  const D = new Float32Array(W * H), INF = 1e6;
+  for (let i = 0; i < D.length; i++) D[i] = hole[i] ? INF : 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const c = y * W + x; if (!D[c]) continue; let v = D[c];
+    if (x > 0) v = Math.min(v, D[c - 1] + 1);
+    if (y > 0) { v = Math.min(v, D[c - W] + 1); if (x > 0) v = Math.min(v, D[c - W - 1] + 1.414); if (x < W - 1) v = Math.min(v, D[c - W + 1] + 1.414); }
+    D[c] = v;
+  }
+  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
+    const c = y * W + x; if (!D[c]) continue; let v = D[c];
+    if (x < W - 1) v = Math.min(v, D[c + 1] + 1);
+    if (y < H - 1) { v = Math.min(v, D[c + W] + 1); if (x < W - 1) v = Math.min(v, D[c + W + 1] + 1.414); if (x > 0) v = Math.min(v, D[c + W - 1] + 1.414); }
+    D[c] = v;
+  }
+  return D;
+}
+function bilin(a, W, H, k, ch, x, y) {
+  x = clamp(x, 0, W - 1); y = clamp(y, 0, H - 1);
+  const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(x0 + 1, W - 1), y1 = Math.min(y0 + 1, H - 1), u = x - x0, v = y - y0;
+  return (a[(y0 * W + x0) * k + ch] * (1 - u) + a[(y0 * W + x1) * k + ch] * u) * (1 - v) + (a[(y1 * W + x0) * k + ch] * (1 - u) + a[(y1 * W + x1) * k + ch] * u) * v;
+}
+// 穴埋め（押し上げ・引き下ろし）：わかっている所の値を、解像度を落としながら集め、粗い方から穴へなめらかに広げる
+function pushPull(v0, w0, W, H, k) {
+  const lv = [{ W, H, v: v0, w: w0 }];
+  while (lv[lv.length - 1].W > 1 || lv[lv.length - 1].H > 1) {
+    const a = lv[lv.length - 1], nW = Math.max(1, Math.ceil(a.W / 2)), nH = Math.max(1, Math.ceil(a.H / 2));
+    const v = new Float32Array(nW * nH * k), w = new Float32Array(nW * nH);
+    for (let y = 0; y < nH; y++) for (let x = 0; x < nW; x++) {
+      const o = y * nW + x; let sw = 0;
+      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+        const X = 2 * x + dx, Y = 2 * y + dy; if (X >= a.W || Y >= a.H) continue;
+        const p = Y * a.W + X; sw += a.w[p]; for (let c = 0; c < k; c++) v[o * k + c] += a.v[p * k + c];
+      }
+      if (sw > 0) { const nw = Math.min(1, sw), s = nw / sw; for (let c = 0; c < k; c++) v[o * k + c] *= s; w[o] = nw; }
+    }
+    lv.push({ W: nW, H: nH, v, w });
+  }
+  const top = lv[lv.length - 1];
+  for (let p = 0; p < top.w.length; p++) { for (let c = 0; c < k; c++) top.v[p * k + c] = top.w[p] > 0 ? top.v[p * k + c] / top.w[p] : 0; top.w[p] = 1; }
+  for (let l = lv.length - 2; l >= 0; l--) {
+    const f = lv[l], cs = lv[l + 1];
+    for (let y = 0; y < f.H; y++) for (let x = 0; x < f.W; x++) {
+      const p = y * f.W + x, r = 1 - f.w[p]; if (r <= 0) continue;
+      for (let c = 0; c < k; c++) f.v[p * k + c] += r * bilin(cs.v, cs.W, cs.H, k, c, (x - 0.5) / 2, (y - 0.5) / 2);
+      f.w[p] = 1;
+    }
+  }
+  return lv[0].v;
+}
+// 切り抜きから2層を作る。
+// 人物の層：切り抜き（縁の画素まで含めるよう少し広げる）。
+// 背景の層：人物の後ろの穴は、背景側の縁の色を内側へ広げてぼかし、縁から離れる（中心に近づく）ほど暗くする。奥行きも縁から埋める
+function buildLayers() {
+  freeLayer(); cutChanged = false;
+  if (!img || !cut) return;
+  const t0 = performance.now(), W = cut.w, H = cut.h, N = W * H;
+  const ca = cut.ctx.getImageData(0, 0, W, H).data, F = new Float32Array(N);
+  let n = 0; for (let i = 0; i < N; i++) { F[i] = ca[i * 4 + 3] / 255; if (F[i] > 0.5) n++; }
+  if (n < N * 0.002) return;
+  const Dr = new Float32Array(N).fill(0.5);
+  if (depth) { const d = drawToCanvas(depth.src, W, H).getContext('2d').getImageData(0, 0, W, H).data; for (let i = 0; i < N; i++) Dr[i] = d[i * 4] / 255; }
+  const Fg = dilate(F, W, H, 1);
+  // 人物の縁の奥行き：深度マップの縁は背景側へなだれているので、少し内側の人物の奥行きを縁まで広げる
+  // （縁に深い溝があると、のぞいた時に輪郭がぎざぎざに欠ける）
+  const Fb = new Float32Array(N); for (let i = 0; i < N; i++) Fb[i] = F[i] > 0.5 ? 0 : 1;
+  const notIn = dilate(Fb, W, H, 2), Di = new Float32Array(N);
+  for (let i = 0; i < N; i++) Di[i] = notIn[i] ? 0 : Dr[i] + 1;
+  const DiX = dilate(Di, W, H, 4), Rf = new Float32Array(N);
+  for (let i = 0; i < N; i++) Di[i] = F[i] > 0.5 ? Dr[i] + 1 : 0;
+  const DpX = dilate(Di, W, H, 3);   // 内側がない細い所（リボンの先など）は、近くの人物の画素の奥行き
+  for (let i = 0; i < N; i++) Rf[i] = !notIn[i] ? Dr[i] : DiX[i] > 0 ? DiX[i] - 1 : DpX[i] > 0 ? DpX[i] - 1 : Dr[i];
+  const Fh = dilate(F, W, H, 2);   // 背景の穴（縁の色が混じった画素も含める）
+  // 色と奥行きの穴埋めは半分の解像度で
+  const fw = Math.max(8, Math.round(W / 2)), fh = Math.max(8, Math.round(H / 2)), fn = fw * fh;
+  const hole = new Float32Array(fn), dsm = new Float32Array(fn);
+  for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+    let m = 0, s = 0, k = 0;
+    for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+      const X = Math.min(W - 1, 2 * x + dx), Y = Math.min(H - 1, 2 * y + dy), p = Y * W + X;
+      m = Math.max(m, F[p]); s += Dr[p]; k++;
+    }
+    hole[y * fw + x] = m > 0.3 ? 1 : 0; dsm[y * fw + x] = s / k;
+  }
+  const holeC = dilate(hole, fw, fh, 2), holeD = dilate(hole, fw, fh, 4);   // 人物の縁の色・ぼけた奥行きを拾わないよう広げる
+  const col = drawToCanvas(img.src, fw, fh).getContext('2d').getImageData(0, 0, fw, fh).data;
+  const cv = new Float32Array(fn * 3), cw = new Float32Array(fn), dvv = new Float32Array(fn), dw = new Float32Array(fn);
+  for (let i = 0; i < fn; i++) {
+    const kc = holeC[i] ? 0 : 1, kd = holeD[i] ? 0 : 1;
+    cw[i] = kc; cv[i * 3] = col[i * 4] * kc; cv[i * 3 + 1] = col[i * 4 + 1] * kc; cv[i * 3 + 2] = col[i * 4 + 2] * kc;
+    dw[i] = kd; dvv[i] = dsm[i] * kd;
+  }
+  const fillC = pushPull(cv, cw, fw, fh, 3), fillD = pushPull(dvv, dw, fw, fh, 1);
+  const dist = chamfer(holeC, fw, fh), dwid = Math.max(3, 0.035 * fh);
+  const fill = new Uint8Array(fn * 4);
+  for (let i = 0; i < fn; i++) {
+    for (let c = 0; c < 3; c++) fill[i * 4 + c] = clamp(Math.round(fillC[i * 3 + c]), 0, 255);
+    fill[i * 4 + 3] = Math.round(255 * smoothstep(0, 1, dist[i] / dwid));   // 暗くする割合（縁から中心へ）
+  }
+  // 背景の奥行き：人物とそのまわりは、埋めた奥行きへなめらかに置き換える
+  const hd = new Float32Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) hd[y * W + x] = holeD[Math.min(fh - 1, y >> 1) * fw + Math.min(fw - 1, x >> 1)];
+  const hdS = boxBlur(hd, W, H, 3);
+  const tex = new Uint8Array(N * 4); let fMin = 1, fMax = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, wd = hdS[i], bd = Dr[i] * (1 - wd) + bilin(fillD, fw, fh, 1, 0, (x - 0.5) / 2, (y - 0.5) / 2) * wd;
+    tex[i * 4] = Math.round(Rf[i] * 255); tex[i * 4 + 1] = Math.round(Fg[i] * 255);
+    tex[i * 4 + 2] = Math.round(clamp(bd, 0, 1) * 255); tex[i * 4 + 3] = Math.round(smoothstep(0.15, 0.6, Fh[i]) * 255);
+    if (Fg[i] > 0.5) { fMax = Math.max(fMax, Rf[i]); if (!notIn[i]) fMin = Math.min(fMin, Rf[i]); }   // 細い毛先などは最も奥の目安に入れない
+  }
+  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), res: Math.max(W, H), fMin, fMax, ver: (buildLayers.ver = (buildLayers.ver || 0) + 1),
+    ms: Math.round(performance.now() - t0), area: n / N };
+  dirty = true;
+}
+// 格子の各マスで、どれだけ人物か（揺れる範囲を人物と背景に振り分ける）
+function cutGrid(GW, GH) {
+  if (!cut) return null;
+  const { w, h } = cut, d = cut.ctx.getImageData(0, 0, w, h).data, s = new Float32Array(GW * GH), k = new Float32Array(GW * GH);
+  for (let y = 0; y < h; y++) { const j = Math.min(GH - 1, Math.floor((y + 0.5) * GH / h));
+    for (let x = 0; x < w; x++) { const c = j * GW + Math.min(GW - 1, Math.floor((x + 0.5) * GW / w)); s[c] += d[(y * w + x) * 4 + 3] / 255; k[c]++; } }
+  for (let c = 0; c < s.length; c++) s[c] /= Math.max(1, k[c]);
+  return s;
 }
 
 // 骨格を等方の座標（画像の高さ=1）で扱う
@@ -1464,12 +1807,16 @@ function buildWeights() {
     if (best >= 0 && bv > 0.15 * c.core.length) { c.bone = best; const p = geo.P[BONES[best].a]; c.rx = c.cx - p[0]; c.ry = c.cy - p[1]; }
     c.onBody = tot > 0.25 * c.core.length;
   }
-  rigW = { GW, GH, N, idx, wt, asp, g: geo, comps, A: new Float64Array(NB * 6), fx: new Float32Array(N), fy: new Float32Array(N), out: new Float32Array(N * 2) };
+  // 切り抜きがあるとき、塗った範囲が人物の上か背景の上かを分ける（背景のものは背景の層だけを動かす）
+  const cg = cutGrid(GW, GH);
+  for (const c of comps) { let s = 0; if (cg) for (const cell of c.core) s += cg[cell]; c.onFg = !cg || s / c.core.length > 0.5; }
+  rigW = { GW, GH, N, idx, wt, asp, g: geo, comps, A: new Float64Array(NB * 6), fx: new Float32Array(N), fy: new Float32Array(N),
+    bx: new Float32Array(N), by: new Float32Array(N), out: new Float32Array(N * 4) };
   const k = `${GW}x${GH}`;
   if (!warpTex || warpSize !== k) {
     if (warpTex) gl.deleteTexture(warpTex);
     warpTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, warpTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, GW, GH, 0, gl.RG, gl.FLOAT, new Float32Array(N * 2));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, GW, GH, 0, gl.RGBA, gl.FLOAT, new Float32Array(N * 4));
     setParams(false); warpSize = k;
   }
   dirty = true;
@@ -1504,10 +1851,11 @@ function boneAffines(W) {
     const o = b * 6; A[o] = m00; A[o + 1] = m01; A[o + 2] = m10; A[o + 3] = m11; A[o + 4] = tx; A[o + 5] = ty;
   }
 }
-// 骨・縦揺れ・塗った範囲の揺れから変形の格子を作ってGPUへ送る
+// 骨・縦揺れ・塗った範囲の揺れから変形の格子を作ってGPUへ送る。
+// rg：人物（切り抜きがなければ全体）、ba：背景（切り抜きがあるとき、背景の上に塗った範囲だけ）
 function updateWarp() {
   const W = rigW; if (!W || !warpTex) return;
-  const { GW, GH, idx, wt, fx, fy, out, asp, A } = W, K = 4;
+  const { GW, GH, idx, wt, fx, fy, bx, by, out, asp, A } = W, K = 4, lay = layersOn();
   // 前向き：元の位置 → 動いたあとの位置
   if (idx) {
     boneAffines(W);
@@ -1524,10 +1872,12 @@ function updateWarp() {
       }
     }
   } else { fx.fill(0); fy.fill(0); }
+  bx.fill(0); by.fill(0); let anyB = false;
   for (const c of W.comps) {
     if (!c.x && !c.y) continue;
-    const { ids, ws } = c;
-    for (let k = 0; k < ids.length; k++) { fx[ids[k]] += ws[k] * c.x; fy[ids[k]] += ws[k] * c.y; }
+    const { ids, ws } = c, bg = lay && !c.onFg, X = bg ? bx : fx, Y = bg ? by : fy;
+    if (bg) anyB = true;
+    for (let k = 0; k < ids.length; k++) { X[ids[k]] += ws[k] * c.x; Y[ids[k]] += ws[k] * c.y; }
   }
   // 逆向き：表示する点が元のどこから来たかを反復で求める
   const samp = (arr, x, y) => {
@@ -1536,16 +1886,20 @@ function updateWarp() {
     return (arr[j0 * GW + i0] * (1 - u) + arr[j0 * GW + i1] * u) * (1 - v) + (arr[j1 * GW + i0] * (1 - u) + arr[j1 * GW + i1] * u) * v;
   };
   const iters = W.comps.length ? 4 : 2;
-  for (let j = 0, c = 0; j < GH; j++) {
-    const qy = (j + 0.5) / GH;
-    for (let i = 0; i < GW; i++, c++) {
-      const qx = (i + 0.5) / GW * asp; let px = qx - fx[c], py = qy - fy[c];
-      for (let it = 0; it < iters; it++) { const ex = samp(fx, px, py), ey = samp(fy, px, py); px = qx - ex; py = qy - ey; }
-      out[c * 2] = (px - qx) / asp; out[c * 2 + 1] = py - qy;
+  const invert = (ax, ay, ch) => {
+    for (let j = 0, c = 0; j < GH; j++) {
+      const qy = (j + 0.5) / GH;
+      for (let i = 0; i < GW; i++, c++) {
+        const qx = (i + 0.5) / GW * asp; let px = qx - ax[c], py = qy - ay[c];
+        for (let it = 0; it < iters; it++) { const ex = samp(ax, px, py), ey = samp(ay, px, py); px = qx - ex; py = qy - ey; }
+        out[c * 4 + ch] = (px - qx) / asp; out[c * 4 + ch + 1] = py - qy;
+      }
     }
-  }
+  };
+  invert(fx, fy, 0);
+  if (anyB) invert(bx, by, 2); else for (let c = 0; c < W.N; c++) out[c * 4 + 2] = out[c * 4 + 3] = 0;
   gl.bindTexture(gl.TEXTURE_2D, warpTex);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RG, gl.FLOAT, out);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.FLOAT, out);
   phys.warpVer++; dirty = true;
 }
 // 塗った範囲のばね。入力：傾けた速さと本体の加速（Fx, Fy）、体の縦揺れ、ついている骨の急な回転、画面の回転（髪・布は重力の向きへ）
@@ -1782,7 +2136,17 @@ const HINT = {
   bone: '点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます。2本指で拡大・縮小でき、画像の外にも置けます',
   bone0: '骨格がありません。「自動で推定」か「ひな形」で置きます。骨格を置かずに、塗った範囲だけを揺らすこともできます',
   paint: '揺らしたい所を指でなぞります。髪・布は上の端を固定して下ほど揺れ、やわらかは周りを固定して中ほど揺れます。2本指で拡大・移動',
+  cut: '人物の範囲を決めます（暗くない所が人物）。「深度から自動」で作り、境目の深さで調整し、はみ出しや足りない所はブラシで直します。切り抜くと背景は固定され、人物だけが揺れます',
 };
+// 深度から切り抜きを作り直す（undo：取り消せるよう、今の切り抜きを残す）
+function applyAutoCut(thr, undo) {
+  if (!depth) { toast('深度マップがないので自動では作れません。\nブラシで人物を塗ってください。', 4000); return; }
+  const r = autoCut(thr); if (!r) return;
+  if (cut && undo) pushUndo(paintTarget());
+  if (cut && cut.w === r.m.w && cut.h === r.m.h) { cut.ctx.clearRect(0, 0, cut.w, cut.h); cut.ctx.drawImage(r.m.cv, 0, 0); } else cut = r.m;
+  $('#cutThr').value = String(r.thr); $('#cutThrOut').textContent = r.thr.toFixed(2);
+  saveCutSoon(); updateRigBar(); dirty = true;
+}
 function jointScreen(n) {
   const c = effCenter(), s = scaleAt(view.zoom);
   return [SW / 2 + (rig.j[n][0] - c[0]) * s * img.w, SH / 2 + (rig.j[n][1] - c[1]) * s * img.h];
@@ -1798,15 +2162,19 @@ function drawOverlay() {
   ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
   if (!img) return;
   ovx.setTransform(DPR, 0, 0, DPR, 0, 0); ovx.lineCap = 'round';
-  const [x0, y0, iw, ih] = imageRect(), paint = editMode === 'paint';
+  const [x0, y0, iw, ih] = imageRect(), paint = editMode === 'paint', cutM = editMode === 'cut';
+  if (cutM) {   // 切り抜き：人物の外を暗くする
+    ovx.fillStyle = 'rgba(0,0,0,.62)'; ovx.fillRect(x0, y0, iw, ih);
+    if (cut) { ovx.globalCompositeOperation = 'destination-out'; ovx.drawImage(cut.cv, x0, y0, iw, ih); ovx.globalCompositeOperation = 'source-over'; }
+  }
   // 画像の枠（縮小すると、外にも骨格の点を置ける）
   ovx.setLineDash([6, 6]); ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(255,255,255,.6)'; ovx.strokeRect(x0, y0, iw, ih); ovx.setLineDash([]);
-  if (mask) { ovx.globalAlpha = paint ? 0.55 : 0.3; ovx.drawImage(mask.cv, x0, y0, iw, ih); ovx.globalAlpha = 1; }
-  if (rig) drawSkeleton(paint ? 0.3 : 1, !paint);
-  if (paint && cursor) {
+  if (mask && !cutM) { ovx.globalAlpha = paint ? 0.55 : 0.3; ovx.drawImage(mask.cv, x0, y0, iw, ih); ovx.globalAlpha = 1; }
+  if (rig) drawSkeleton(paint || cutM ? 0.3 : 1, !paint && !cutM);
+  if ((paint || cutM) && cursor) {
     ovx.beginPath(); ovx.arc(cursor.x, cursor.y, brush.size / 2, 0, Math.PI * 2);
     ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.stroke();
-    ovx.lineWidth = 1.5; ovx.strokeStyle = brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
+    ovx.lineWidth = 1.5; ovx.strokeStyle = cutM ? (brush.cmat === 'sub' ? '#ff6b6b' : '#ffffff') : brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
   }
 }
 function drawSkeleton(alpha, handles) {
@@ -1835,9 +2203,11 @@ function updateRigBar() {
   $('#rigParts').hidden = !rig; $('#btnRigClear').hidden = !rig;
   document.querySelectorAll('[data-emode]').forEach((b) => b.classList.toggle('on', b.dataset.emode === editMode));
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
-  $('#boneTools').hidden = editMode !== 'bone'; $('#paintTools').hidden = editMode !== 'paint';
-  $('#rigHint').textContent = editMode === 'paint' ? HINT.paint : rig ? HINT.bone : HINT.bone0;
-  $('#btnUndo').disabled = !maskUndo.length;
+  document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
+  $('#boneTools').hidden = editMode !== 'bone'; $('#paintTools').hidden = editMode !== 'paint'; $('#cutTools').hidden = editMode !== 'cut';
+  $('#rigHint').textContent = editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig ? HINT.bone : HINT.bone0;
+  $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
+  $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth;
 }
 function setEditMode(m) { editMode = m; cursor = null; updateRigBar(); dirty = true; }
 // 編集用の表示：画像全体が下の操作パネルより上に、まわりに余白をとって収まるように縮める
@@ -1862,7 +2232,8 @@ function endRigEdit(apply = true) {
   ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
   const p = editPrev || { zoom: 1, ax: 0.5, ay: 0.5 }; editPrev = null;
   if (apply) {
-    saveRig(); saveMask();
+    saveRig(); saveMask(); saveCut();
+    if (cutChanged) buildLayers();
     if (!S.rigOn && (rig || mask)) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
     resetPhys(); buildWeights();
     const [ax, ay] = clampCenter(p.ax, p.ay, p.zoom); animateTo(p.zoom, ax, ay);
@@ -1929,12 +2300,22 @@ $('#btnFit').addEventListener('click', fitEdit);
 document.querySelectorAll('[data-emode]').forEach((b) => b.addEventListener('click', () => setEditMode(b.dataset.emode)));
 $('#brushMat').addEventListener('click', (e) => { const m = e.target.closest('[data-mat]')?.dataset.mat; if (m) { brush.mat = m; updateRigBar(); } });
 let brushPrevTimer = 0;
-$('#brushSize').addEventListener('input', (e) => {   // 太さを変えている間は、画面の中央に大きさを出す
-  brush.size = +e.target.value; cursor = { x: SW / 2, y: SH / 2 };
+for (const id of ['#brushSize', '#cutSize']) $(id).addEventListener('input', (e) => {   // 太さを変えている間は、画面の中央に大きさを出す
+  brush.size = +e.target.value; $('#brushSize').value = $('#cutSize').value = String(brush.size); cursor = { x: SW / 2, y: SH / 2 };
   clearTimeout(brushPrevTimer); brushPrevTimer = setTimeout(() => { if (!ptrs.size) cursor = null; }, 900);
 });
-$('#btnUndo').addEventListener('click', () => { if (mask && maskUndo.length) { mask.ctx.putImageData(maskUndo.pop(), 0, 0); saveMaskSoon(); updateRigBar(); } });
-$('#btnClearMask').addEventListener('click', () => { if (!mask) return; pushUndo(); mask.ctx.clearRect(0, 0, mask.w, mask.h); saveMaskSoon(); updateRigBar(); });
+$('#btnUndo').addEventListener('click', () => undoPaint(paintTarget()));
+$('#btnClearMask').addEventListener('click', () => clearPaint(paintTarget()));
+$('#btnCutUndo').addEventListener('click', () => undoPaint(paintTarget()));
+$('#btnCutClear').addEventListener('click', () => clearPaint(paintTarget()));
+$('#cutMat').addEventListener('click', (e) => { const m = e.target.closest('[data-cmat]')?.dataset.cmat; if (m) { brush.cmat = m; updateRigBar(); } });
+$('#btnCutAuto').addEventListener('click', () => applyAutoCut(null, true));
+let cutThrTimer = 0, cutThrDrag = false;
+$('#cutThr').addEventListener('input', (e) => {   // 境目の深さ：動かしている間に切り抜きを作り直す
+  const v = +e.target.value; $('#cutThrOut').textContent = v.toFixed(2);
+  clearTimeout(cutThrTimer); cutThrTimer = setTimeout(() => { applyAutoCut(v, !cutThrDrag); cutThrDrag = true; }, 120);
+});
+$('#cutThr').addEventListener('change', () => { cutThrDrag = false; });
 for (const id of ['#fileStart', '#fileOpen']) $(id).addEventListener('change', (e) => { openFiles(e.target.files); e.target.value = ''; });
 $('#fileDepth').addEventListener('change', (e) => { openDepthFile(e.target.files[0]); e.target.value = ''; });
 $('#btnEstimate').addEventListener('click', estimateDepth);
@@ -1961,7 +2342,8 @@ requestAnimationFrame(frame);
 // 動作確認用
 window.__nozoki = { get view() { return view; }, get look() { return look; }, get motion() { return motion; }, get img() { return img; }, get depth() { return depth; }, get focal() { return focalNow; }, get stats() { return stats; }, effCenter: () => effCenter(), S: () => S, onOrient, recenter,
   get orient() { return orient; }, decideOrient, gravityAngle, refreshOrient, get rig() { return rig; }, get rigW() { return rigW; }, phys, stepRig, updateWarp, buildWeights, setRig, templateRig, openRigEdit, endRigEdit, rigFromLandmarks, draw: (dt) => { dirty = true; draw(dt || 0.016); },
-  get mask() { return mask; }, brush, setEditMode, editFit, loadMotion, makeCharMask, startPaint, endPaint, paintSeg, maskPt, drawOverlay, get cursor() { return cursor; } };
+  get mask() { return mask; }, brush, setEditMode, editFit, loadMotion, makeCharMask, startPaint, endPaint, drawOverlay, get cursor() { return cursor; },
+  get cut() { return cut; }, get layer() { return layer; }, autoCut, buildLayers, layersOn };
 </script>
 </body>
 </html>
