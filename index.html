@@ -98,7 +98,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.6</small></h1>
+  <h1>のぞきフォト<small>試作 v0.7</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。人物は体が揺れます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -152,6 +152,8 @@
   <div class="row" id="paintTools" hidden>
     <span class="seg" id="brushMat"><button class="btn" data-mat="hang"><i class="chip" style="background:#ff9628"></i>髪・布</button><button class="btn" data-mat="soft"><i class="chip" style="background:#46c8ff"></i>やわらか</button><button class="btn" data-mat="erase">消す</button></span>
     <span class="grp">太さ<input type="range" id="brushSize" min="8" max="160" step="1" value="44"></span>
+    <label class="grp" for="hangGain">髪・布の揺れ<input id="hangGain" type="range" data-k="hangGain" min="0" max="2" step="0.05" data-fmt="倍"><output></output></label>
+    <label class="grp" for="softGain">やわらかの揺れ<input id="softGain" type="range" data-k="softGain" min="0" max="2" step="0.05" data-fmt="倍"><output></output></label>
     <button class="btn" id="btnUndo">戻す</button>
     <button class="btn" id="btnClearMask">全部消す</button>
   </div>
@@ -194,14 +196,12 @@
     <input type="range" data-k="sway" min="0" max="2" step="0.05"></div>
   <div class="field"><div class="lab"><span>縦揺れの強さ</span><output></output></div>
     <input type="range" data-k="bounce" min="0" max="2" step="0.05"></div>
-  <div class="field"><div class="lab"><label for="hangGain">髪・布の揺れの強さ</label><output></output></div>
-    <input id="hangGain" type="range" data-k="hangGain" min="0" max="2" step="0.05"></div>
-  <div class="field"><div class="lab"><label for="softGain">やわらかブラシの揺れの強さ</label><output></output></div>
-    <input id="softGain" type="range" data-k="softGain" min="0" max="2" step="0.05"></div>
   <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
   <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p>
 
   <h3>切り抜きと影</h3>
+  <div class="field"><div class="lab"><label for="edgeBlur">人物の縁のぼかし</label><output></output></div>
+    <input id="edgeBlur" type="range" data-k="edgeBlur" min="0" max="2" step="0.1" data-fmt="%"></div>
   <label class="chk"><input type="checkbox" data-k="cutOn">人物を切り抜いて、背景を固定する（「動き」→「切り抜き」で範囲を作った画像）</label>
   <div class="field"><div class="lab"><span>影の濃さ</span><output></output></div>
     <input type="range" data-k="shadow" min="0" max="1" step="0.05"></div>
@@ -231,7 +231,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -251,7 +251,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: false,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, shadow: 0.7, shadowBlur: 3,
+  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
 let S = { ...DEFAULTS };
@@ -268,7 +268,7 @@ const saveSettings = () => { try { localStorage.setItem(SKEY, JSON.stringify(S))
 function bindSettings() {
   document.querySelectorAll('[data-k]').forEach((el) => {
     const k = el.dataset.k;
-    const out = el.closest('.field')?.querySelector('output');
+    const out = el.closest('.field, .grp')?.querySelector('output');
     const dec = (el.step || '').includes('.') ? el.step.split('.')[1].length : 0;
     const show = () => { if (out) out.textContent = (+el.value).toFixed(dec) + (el.dataset.fmt || ''); };
     el._load = () => { if (el.type === 'checkbox') el.checked = !!S[k]; else el.value = String(S[k]); show(); };
@@ -320,7 +320,8 @@ const FS = `#version 300 es
 precision highp float;
 in vec2 vBase;
 out vec4 outColor;
-uniform sampler2D uColor, uDepth, uWarp, uFill;
+uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge;
+uniform float uEdgeWidth;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
 uniform vec2 uTexSize;        // 色の画像の大きさ（px）
 uniform float uFocal, uDInv, uDMin, uDMax, uFMin, uShadow, uProbeMin;
@@ -416,10 +417,19 @@ void main() {
       int nF = int(ceil(float(uSteps) * (uDMax - uFMin) / max(uDMax - uDMin, 1e-4))) + 2;
       hF = march(b, 1, uDMax, uFMin, nF); uvF = P(b, hF);
     } else hF = Dl(b, 1);
+    float alpha = 0.0;
+    vec3 person = vec3(0.0);
     if (hF > -0.5) {
-      if (uMode == 1) c = vec3(hF);
-      else c = colorAt(Wl(uvF, 1), gx, gy);
-    } else {
+      vec2 qF = Wl(uvF, 1);
+      person = uMode == 1 ? vec3(hF) : colorAt(qF, gx, gy);
+      alpha = 1.0;
+      if (uEdgeWidth > 0.0 && uMode != 1) {
+        float inward = textureLod(uEdge, qF, 0.0).r * 255.0 / 3.0 - 0.5;
+        alpha = smoothstep(0.0, uEdgeWidth, inward);
+      }
+    }
+    c = person;
+    if (alpha < 1.0) {
       // 背景の層（固定）。影は人物の影だけ：人物の後ろは、縁の色を内側へぼかして広げた色で埋め、
       // 人物の形をぼかした濃さで暗くする（ぼかしは人物の外側へも広がる）
       float hB = uDMin; vec2 uvB = b;
@@ -431,6 +441,7 @@ void main() {
         float hole = max(textureLod(uDepth, q, 0.0).a, smoothstep(0.0, 0.5, f.a));
         c = mix(colorAt(q, gx, gy), f.rgb, hole) * (1.0 - uShadow * f.a);
       }
+      c = mix(c, person, alpha);
     }
   }
   bool outside = any(lessThan(b, vec2(0.0))) || any(greaterThan(b, vec2(1.0)));
@@ -1051,6 +1062,8 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.tex : depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, warpOn ? warpTex : flatDepth); gl.uniform1i(u.uWarp, 2);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.fill : flatDepth); gl.uniform1i(u.uFill, 3);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.edge : flatDepth); gl.uniform1i(u.uEdge, 4);
+  gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
   gl.uniform1f(u.uProbeMin, 3 / (lay ? layer.res : depth ? Math.max(depth.w, depth.h) : 1024));
@@ -1513,7 +1526,7 @@ function endPaint(cancel) {
 
 // ---- 切り抜き：人物と背景を2つの層に分ける
 function dropCut() { cut = null; cutUndo = []; cutChanged = false; freeLayer(); }
-function freeLayer() { if (layer) { gl.deleteTexture(layer.tex); gl.deleteTexture(layer.fill); } layer = null; dirty = true; }
+function freeLayer() { if (layer) { gl.deleteTexture(layer.tex); gl.deleteTexture(layer.fill); gl.deleteTexture(layer.edge); } layer = null; dirty = true; }
 const layersOn = () => !!(layer && S.cutOn);
 // 深度から人物の範囲を作る。thr：これより手前を人物とする（省略すると自動）
 function cutThreshold(v, W, H) {
@@ -1643,6 +1656,34 @@ function pushPull(v0, w0, W, H, k) {
 // 切り抜きから2層を作る。
 // 人物の層：切り抜き（縁の画素まで含めるよう少し広げる）。
 // 背景の層：人物の後ろの穴は、背景側の縁の色を内側へ広げてぼかし、縁から離れる（中心に近づく）ほど暗くする。奥行きも縁から埋める
+// 輪郭から内側への距離を一度だけ求める。ぼかし幅を動かしても切り抜きや影は作り直さない。
+function edgeTexture(mask, w, h) {
+  const d = Uint8Array.from(mask, v => v > 0.5 ? 255 : 0);
+  for (const step of [1, -1]) {
+    for (let j = 0; j < h; j++) {
+      const y = step === 1 ? j : h-1-j, prev = y-step;
+      for (let i = 0; i < w; i++) {
+        const x = step === 1 ? i : w-1-i, n = y*w+x;
+        let v = d[n];
+        if (!v) continue;
+        if (i) v = Math.min(v, d[n-step]+3);
+        if (j) {
+          const p = prev*w+x;
+          v = Math.min(v, d[p]+3);
+          if (x>0) v = Math.min(v,d[p-1]+4);
+          if (x+1<w) v = Math.min(v,d[p+1]+4);
+        }
+        d[n] = v;
+      }
+    }
+  }
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  const alignment = gl.getParameter(gl.UNPACK_ALIGNMENT);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, d);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
+  setParams(false); return tex;
+}
 function buildLayers() {
   freeLayer(); cutChanged = false;
   if (!img || !cut) return;
@@ -1697,7 +1738,7 @@ function buildLayers() {
     tex[i * 4 + 2] = Math.round(clamp(bd, 0, 1) * 255); tex[i * 4 + 3] = Math.round(smoothstep(0.15, 0.6, Fh[i]) * 255);
     if (Fg[i] > 0.5) { fMax = Math.max(fMax, Rf[i]); if (!notIn[i]) fMin = Math.min(fMin, Rf[i]); }   // 細い毛先などは最も奥の目安に入れない
   }
-  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), fillData: fill, hole, fw, fh, res: Math.max(W, H), fMin, fMax,
+  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), edge: edgeTexture(Fg, W, H), fillData: fill, hole, fw, fh, res: Math.max(W, H), fMin, fMax,
     ver: (buildLayers.ver = (buildLayers.ver || 0) + 1), ms: Math.round(performance.now() - t0), area: n / N };
   dirty = true;
 }
