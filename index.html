@@ -98,7 +98,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.10</small></h1>
+  <h1>のぞきフォト<small>試作 v0.11</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -133,7 +133,7 @@
 <div id="rigbar" hidden>
   <div class="hint" id="rigHint"></div>
   <div class="row">
-    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button><button class="btn" data-emode="cut">切り抜き</button></span>
+    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="face">表情</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button><button class="btn" data-emode="cut">切り抜き</button></span>
     <button class="btn" id="btnFit">全体を表示</button>
     <button class="btn primary" id="btnRigDone">完了</button>
   </div>
@@ -150,6 +150,13 @@
     <span class="grp">柔らかさ<b id="softName"></b><input type="range" id="softVal" min="0" max="3" step="0.1" value="1"><output id="softOut"></output></span>
     <label class="grp"><input type="checkbox" id="softPair" checked>左右そろえる</label>
     <button class="btn" id="btnSoftAll">すべて標準</button>
+  </div>
+  <div class="row" id="faceTools" hidden>
+    <button class="btn" id="btnPhotoFace">写真の顔を自動検出</button>
+    <label class="grp">顔の点<select id="facePoint"></select></label>
+    <label class="grp">奥行き<input id="pointDepth" type="range" min="0" max="1" step="0.005"><output id="pointDepthOut"></output></label>
+    <button class="btn" id="btnSurfaceDepth">深度マップに合わせる</button>
+    <button class="btn" id="btnFaceDepthPreview" aria-pressed="false">斜めから確認</button>
   </div>
   <div class="row" id="paintTools" hidden>
     <span class="seg" id="brushMat"><button class="btn" data-mat="hang"><i class="chip" style="background:#ff9628"></i>髪・布</button><button class="btn" data-mat="soft"><i class="chip" style="background:#46c8ff"></i>やわらか</button><button class="btn" data-mat="erase">消す</button></span>
@@ -210,7 +217,7 @@
   <button class="btn" id="btnFaceZero" disabled>今の顔の位置を基準に</button>
   <p class="note" id="faceStatus" role="status">カメラ映像は端末内で処理します。</p>
   <label class="chk"><input type="checkbox" data-k="faceCopy">写真の人物に表情と首の動きを移す</label>
-  <label class="chk"><input type="checkbox" data-k="facePan">顔を上下左右に動かして見渡す</label>
+  <label class="chk"><input type="checkbox" data-k="facePan">iPadを上下左右にずらして見渡す</label>
   <label class="chk"><input type="checkbox" data-k="faceZoom">顔を近づけて拡大、遠ざけて縮小</label>
   <div class="field"><div class="lab"><label for="faceGain">顔で見渡す感度</label><output></output></div>
     <input id="faceGain" type="range" data-k="faceGain" min="0.25" max="3" step="0.05" data-fmt="倍"></div>
@@ -247,7 +254,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -347,6 +354,10 @@ uniform vec4 uEyes;
 uniform float uBlink, uEyeHeight;
 uniform vec2 uLiveBlink;
 uniform vec4 uMouth;
+uniform vec4 uLips;
+uniform vec2 uFaceNose;
+uniform vec3 uFaceDepth;
+uniform vec4 uMouthDepth;
 uniform vec2 uMouthMove;
 uniform vec3 uFaceTurn;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
@@ -404,9 +415,14 @@ float march(vec2 b, int L, float hTop, float hBot, int n) {
 }
 vec3 colorAt(vec2 q, vec2 gx, vec2 gy) { vec4 t = textureGrad(uColor, q, gx, gy); return mix(uBg, t.rgb, t.a); }
 // 元画像の目の上下だけを縮める。傾いた顔でも両目を結ぶ向きに沿わせる。
-vec2 blinkUV(vec2 q) {
+// 投影した基準点と、実際に光線が当たった面の深さをそろえてから変形する。
+vec2 faceAnchor(vec2 at, float z, float hit) {
+  return at + uPar * (hit - z);
+}
+vec2 blinkUV(vec2 q, float hit) {
   if (uBlink <= 0.0 && max(uLiveBlink.x,uLiveBlink.y) <= 0.0) return q;
-  vec2 left = (q - uEyes.xy) * uTexSize, right = (q - uEyes.zw) * uTexSize;
+  vec2 left = (q - faceAnchor(uEyes.xy,uFaceDepth.x,hit)) * uTexSize;
+  vec2 right = (q - faceAnchor(uEyes.zw,uFaceDepth.y,hit)) * uTexSize;
   vec2 axis = left - right;
   float span = max(length(axis), 1.0);
   axis /= span;
@@ -422,27 +438,44 @@ vec2 blinkUV(vec2 q) {
                             : (outer - abs(y)) * (uEyeHeight - inner) / (outer - inner);
   return q + normal * (sign(y) * dy * span) / uTexSize;
 }
-vec2 expressionUV(vec2 q) {
+vec3 expressionColor(vec2 q, float hit, vec2 gx, vec2 gy) {
   if (dot(uFaceTurn,uFaceTurn) > 0.0) {
-    vec2 center = (uEyes.xy + uEyes.zw + uMouth.xy + uMouth.zw) * 0.25;
+    vec2 center = faceAnchor(uFaceNose,uFaceDepth.z,hit);
     vec2 p = (q - center) * uTexSize;
     float span = max(1.0, length((uEyes.xy - uEyes.zw) * uTexSize));
     float w = 1.0 - smoothstep(0.4,1.45,length(p / span));
-    q -= w * (uFaceTurn.xy * span + uFaceTurn.z * vec2(-p.y,p.x)) / uTexSize;
+    float relief = clamp((hit - uFaceDepth.z) * 4.0,-0.5,0.5);
+    q -= w * (uFaceTurn.xy * span * (1.0 + relief) + uFaceTurn.z * vec2(-p.y,p.x)) / uTexSize;
   }
-  q = blinkUV(q);
-  if (dot(uMouthMove,uMouthMove) <= 0.0) return q;
-  vec2 center = (uMouth.xy + uMouth.zw) * 0.5;
-  vec2 across = (uMouth.zw - uMouth.xy) * uTexSize;
+  q = blinkUV(q,hit);
+  if (dot(uMouthMove,uMouthMove) <= 0.0) return colorAt(q,gx,gy);
+  vec2 a = faceAnchor(uMouth.xy,uMouthDepth.x,hit);
+  vec2 b = faceAnchor(uMouth.zw,uMouthDepth.y,hit);
+  vec2 center = (a+b)*0.5;
+  vec2 across = (b-a) * uTexSize;
   float span = max(length(across), 1.0);
   across /= span;
   vec2 down = vec2(-across.y,across.x);
   vec2 p = (q - center) * uTexSize / span;
   float x = dot(p,across), y = dot(p,down);
-  float w = (1.0 - smoothstep(0.36,0.78,abs(x))) * (1.0 - smoothstep(0.07,0.52,abs(y)));
-  float open = uMouthMove.x * (max(y,0.0) + min(y,0.0)*0.30) * 0.9;
-  float smile = uMouthMove.y * smoothstep(0.15,0.52,abs(x)) * 0.16;
-  return q + down * w * (smile - open) * span / uTexSize;
+  vec2 upper = (faceAnchor(uLips.xy,uMouthDepth.z,hit)-center)*uTexSize/span;
+  vec2 lower = (faceAnchor(uLips.zw,uMouthDepth.w,hit)-center)*uTexSize/span;
+  float taper = 1.0 - smoothstep(0.07,0.55,abs(x));
+  float upperEdge = dot(upper,down)*taper, lowerEdge = dot(lower,down)*taper;
+  float seam = (upperEdge + lowerEdge)*0.5;
+  if (abs(x) >= 0.68 || abs(y-seam) >= 0.76) return colorAt(q,gx,gy);
+  float opening = uMouthMove.x * taper;
+  float smile = uMouthMove.y * smoothstep(0.15,0.52,abs(x)) * 0.13 * (1.0 - smoothstep(0.36,0.68,abs(x)));
+  float top = min(upperEdge,lowerEdge) - 0.075*opening - smile;
+  float bottom = max(upperEdge,lowerEdge) + 0.29*opening - smile;
+  float blend = 1.0 - smoothstep(0.34,0.76,abs(y-seam));
+  if (opening > 0.001 && y > top && y < bottom) {
+    // 上下の唇を離してできた所は口内の色で埋める。歯の画素は上下の面と一緒に動かす。
+    vec3 interior = vec3(0.15,0.045,0.055) * mix(0.85,1.2,smoothstep(top,bottom,y));
+    return mix(colorAt(q,gx,gy),interior,smoothstep(0.0,0.18,opening));
+  }
+  float shift = y < top ? 0.075*opening + smile : -0.29*opening + smile;
+  return colorAt(q + down * shift * blend * span / uTexSize,gx,gy);
 }
 // 段差のすき間（光線が段差の壁に当たった所）：引き伸ばされた色の代わりに、背景側の縁の色をぼかしながら、
 // 手前の物に近いほど暗くして影に見せる（切り抜いていない画像だけ）
@@ -480,7 +513,7 @@ void main() {
     float h = uDMin; vec2 uv = b;
     if (uSteps > 0) { h = march(b, 0, uDMax, uDMin, uSteps); uv = P(b, h); }
     if (uMode == 1) c = vec3(Dl(uv, 0));
-    else { c = colorAt(expressionUV(Wl(uv, 0)), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
+    else { c = expressionColor(Wl(uv, 0), Dl(uv,0), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
   } else {
     // 人物の層
     float hF; vec2 uvF = b;
@@ -492,7 +525,7 @@ void main() {
     vec3 person = vec3(0.0);
     if (hF > -0.5) {
       vec2 qF = Wl(uvF, 1);
-      person = uMode == 1 ? vec3(hF) : colorAt(expressionUV(qF), gx, gy);
+      person = uMode == 1 ? vec3(hF) : expressionColor(qF, hF, gx, gy);
       alpha = 1.0;
       if (uEdgeWidth > 0.0 && uMode != 1) {
         float inward = textureLod(uEdge, qF, 0.0).r * 255.0 / 3.0 - 0.5;
@@ -932,6 +965,7 @@ function clampCenter(cx, cy, z) {
 }
 // 傾きで見渡す量。等倍では0、拡大するほど効く
 let heldLook = null;
+let heldFaceZoom = 1;
 let gazeOrigin = { x: 0, y: 0 };
 function gazeDirection(z, relative) {
   if (rigEdit || z <= 1.02) return [0, 0];
@@ -947,7 +981,8 @@ function gazeSkew(z) {
 }
 function panOffset(z) {
   const s = scaleAt(z), [x,y] = gazeDirection(z,true);
-  return [(S.pan*x + face.x)*Math.max(0,1-SW/(s*img.w)),(S.pan*y + face.y)*Math.max(0,1-SH/(s*img.h))];
+  const fx = rigEdit ? 0 : face.x, fy = rigEdit ? 0 : face.y;
+  return [(S.pan*x + fx)*Math.max(0,1-SW/(s*img.w)),(S.pan*y + fy)*Math.max(0,1-SH/(s*img.h))];
 }
 function effCenter(z = view.zoom) { const p = panOffset(z); return clampCenter(view.ax + p[0], view.ay + p[1], z); }
 function screenToUV(x, y, c, z) {
@@ -1141,14 +1176,20 @@ function draw(dt) {
     const spanPx = Math.hypot(qx, qy) * shiftCss * DPR * (dMax - dMin);
     steps = spanPx < 0.3 ? 0 : clamp(Math.ceil(spanPx / 2), 6, 64);
   }
+  if (rigEdit && editMode === 'face' && faceDepthPreview && depth) {
+    [parX,parY] = facePreviewOffset();
+    steps = 48;
+  }
   const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
   const live = !rigEdit && S.faceCopy && face.state === 'on';
-  const target = live && face.targetSource === img.src ? face.target : null;
+  const target = live ? photoPoints() : {};
   const blink = !live && warpOn && rig?.parts.head && rig.eyes && S.gestures ? gesture.blink : 0;
   const [left,right,open,smile,roll,yaw,pitch] = live && face.filtered ? face.filtered.expression : EMPTY_EXPRESSION;
-  const canTurn = !!target?.mouth, boneTurns = S.rigOn && rig?.parts.head;
+  const hasEyes = target.eyeL && target.eyeR;
+  const canTurn = hasEyes && target.nose, boneTurns = S.rigOn && rig?.parts.head;
+  const lips = target.cornerL && target.cornerR && target.upper && target.lower;
   const key = [c[0], c[1], ...skew, blink, left, right, open, smile, roll, yaw, pitch, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
@@ -1158,13 +1199,21 @@ function draw(dt) {
   const u = mainProg.u;
   gl.useProgram(mainProg.p);
   gl.uniform1f(u.uBlink, blink);
-  gl.uniform2f(u.uLiveBlink, target ? left : 0, target ? right : 0);
-  gl.uniform2f(u.uMouthMove, canTurn ? open : 0, canTurn ? smile : 0);
+  gl.uniform2f(u.uLiveBlink, hasEyes ? left : 0, hasEyes ? right : 0);
+  gl.uniform2f(u.uMouthMove, lips ? open : 0, lips ? smile : 0);
   gl.uniform3f(u.uFaceTurn, canTurn ? yaw : 0, canTurn ? pitch : 0, canTurn && !boneTurns ? roll : 0);
-  if (target || blink) {
-    gl.uniform4fv(u.uEyes, target?.eyes || rig.eyes);
+  if (hasEyes || blink) {
+    const eyes = hasEyes ? [target.eyeL[0],target.eyeL[1],target.eyeR[0],target.eyeR[1]] : rig.eyes;
+    gl.uniform4fv(u.uEyes, eyes);
     gl.uniform1f(u.uEyeHeight, imgKey === 'sample-char' ? 0.36 : 0.13);
-    if (canTurn) gl.uniform4fv(u.uMouth, target.mouth);
+    gl.uniform3f(u.uFaceDepth, pointDepth(target.eyeL || eyes.slice(0,2)), pointDepth(target.eyeR || eyes.slice(2)), target.nose ? pointDepth(target.nose) : 0);
+    if (canTurn) gl.uniform2f(u.uFaceNose,target.nose[0],target.nose[1]);
+  }
+  if (lips) {
+    const { cornerL,cornerR,upper,lower } = target;
+    gl.uniform4f(u.uMouth,cornerL[0],cornerL[1],cornerR[0],cornerR[1]);
+    gl.uniform4f(u.uLips,upper[0],upper[1],lower[0],lower[1]);
+    gl.uniform4f(u.uMouthDepth,pointDepth(cornerL),pointDepth(cornerR),pointDepth(upper),pointDepth(lower));
   }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img.tex); gl.uniform1i(u.uColor, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.tex : depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
@@ -1239,12 +1288,30 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!rigEdit && ptrs.size === 1) {
     [view.ax,view.ay] = effCenter();
     heldLook = gazeOrigin = {x:look.x,y:look.y};
+    heldFaceZoom = view.zoom;
     face.x = face.y = 0;
   }
   anim = null;
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
   if (rigEdit && ptrs.size === 1) {
-    if (editMode !== 'bone' && !(e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey))) { startPaint(e.clientX, e.clientY); return; }
+    const dragImage = e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey);
+    if (editMode === 'face' && !dragImage && !faceDepthPreview) {
+      if (placeSelectedFacePoint) {
+        placeSelectedFacePoint = false; g = { type: 'facePoint' };
+        moveFacePoint(e.clientX,e.clientY); return;
+      }
+      const hit = hitFacePoint(e.clientX,e.clientY);
+      if (hit || !photoPoints()[selectedFacePoint]) {
+        selectedFacePoint = hit || selectedFacePoint;
+        g = { type: 'facePoint' };
+        if (hit) updateFaceTools();
+        else moveFacePoint(e.clientX,e.clientY);
+        return;
+      }
+      g = { type: 'faceTap', x: e.clientX, y: e.clientY, moved: false };
+      return;
+    }
+    if ((editMode === 'paint' || editMode === 'cut') && !dragImage) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
     if (n) {
       const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true };
@@ -1253,6 +1320,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (ptrs.size === 2 && g?.type === 'paint') endPaint(true);   // 2本目の指：塗り始めたばかりなら取り消して、拡大・移動にする
   if (ptrs.size === 2 && g?.type === 'joint') saveRig();
+  if (ptrs.size === 2 && g?.type === 'facePoint') savePhotoPoints();
   if (ptrs.size === 1) g = { type: 'pan', x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false };
   else if (ptrs.size === 2) startPinch();
 });
@@ -1271,6 +1339,10 @@ canvas.addEventListener('pointermove', (e) => {
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (g?.type === 'paint' && ptrs.size === 1) {
     movePaint(e.clientX, e.clientY);
+  } else if (g?.type === 'facePoint' && ptrs.size === 1) {
+    moveFacePoint(e.clientX,e.clientY);
+  } else if (g?.type === 'faceTap' && ptrs.size === 1 && Math.hypot(g.x-e.clientX,g.y-e.clientY) > 8) {
+    g = { type: 'pan', x:e.clientX, y:e.clientY, sx:e.clientX, sy:e.clientY, moved:true };
   } else if (g?.type === 'joint' && ptrs.size === 1 && rig) {
     const uv = screenToUV(e.clientX + g.ox, e.clientY + g.oy, effCenter(), view.zoom);
     rig.j[g.name] = [clamp(uv[0], -0.8, 1.8), clamp(uv[1], -0.8, 1.8)];
@@ -1294,10 +1366,13 @@ function pointerEnd(e) {
     const center = effCenter(); heldLook = null;
     gazeOrigin = {x:look.x,y:look.y};
     [view.ax,view.ay] = center;
-    rebaseFaceView();
+    // 眺めるために触れただけなら、距離の基準は取り直さない。
+    rebaseFaceView(Math.abs(view.zoom-heldFaceZoom) > 0.001);
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
   if (g?.type === 'joint') saveRig();
+  if (g?.type === 'faceTap' && e.type === 'pointerup') moveFacePoint(e.clientX,e.clientY);
+  if (g?.type === 'facePoint' || g?.type === 'faceTap') savePhotoPoints();
   if (g?.type === 'paint') endPaint(false);
   if (e.type === 'pointerup' && g?.type === 'pan' && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
   if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: 0, moved: true }; }
@@ -1568,6 +1643,7 @@ async function loadCanvasMask(prefix, key, L) {
 // 画像を開いたときに、その画像の骨格・揺れる範囲・切り抜きを読む（保存がなければ既定のもの）
 async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
   imgKey = key; mask = null; maskUndo = []; dropCut();
+  loadPhotoPoints(key);
   const r = loadRig(key), selected = r === undefined ? defRig : r;
   if (key === 'sample-char' && selected) selected.eyes = [826/1800, 600/2400, 974/1800, 600/2400];
   setRig(selected);
@@ -2349,7 +2425,7 @@ async function getPoser() {
 const EMPTY_EXPRESSION = [0,0,0,0,0,0,0];
 const faceVideo = $('#faceVideo');
 const face = { state: 'off', stream: null, detector: null, session: 0, lastFrame: -1, next: 0, seen: -Infinity,
-  sample: null, filtered: null, zero: null, headZero: null, x: 0, y: 0, zoom: 1, format: '', target: null,
+  sample: null, filtered: null, zero: null, headZero: null, mouthZero: null, calibration: [], x: 0, y: 0, zoom: 1, format: '', target: null,
   targetSource: null, findingTarget: false, targetStatus: '', status: '' };
 
 function faceStatus(message) {
@@ -2358,7 +2434,7 @@ function faceStatus(message) {
   $('#faceStatus').textContent = message;
   $('#btnFaceZero').disabled = face.state !== 'on' || !face.sample;
 }
-function rebaseFaceView() {
+function rebaseFaceView(rebaseZoom = true) {
   if (img && (face.x || face.y)) {
     const [x,y] = effCenter();
     face.x = face.y = 0;
@@ -2367,13 +2443,30 @@ function rebaseFaceView() {
     dirty = true;
   }
   face.x = face.y = 0;
-  face.zoom = view.zoom;
-  face.zero = face.sample?.position || null;
-  if (face.filtered && face.zero) face.filtered.position = face.zero;
+  if (rebaseZoom || !face.zero) face.zoom = view.zoom;
+  if (!face.filtered || !face.sample) return;
+  const p = face.filtered.position;
+  face.zero = [p[0],p[1],rebaseZoom ? p[2] : face.zero?.[2] ?? p[2]];
 }
 function zeroFace() {
   rebaseFaceView();
-  face.headZero = face.sample?.angles || null;
+  face.calibration = [];
+  face.headZero = null;
+  face.mouthZero = null;
+}
+function collectFaceZero(sample) {
+  if (!face.calibration) return;
+  face.calibration.push(sample);
+  if (face.calibration.length < 8) return;
+  const median = (key,i) => {
+    const sorted = face.calibration.map(p => p[key][i]).sort((a,b) => a-b);
+    return (sorted[3]+sorted[4])*0.5;
+  };
+  face.zero = [0,1,2].map(i => median('position',i));
+  face.headZero = [0,1,2].map(i => median('angles',i));
+  face.mouthZero = [0,1,2,3].map(i => Math.min(0.65,median('mouth',i)));
+  if (face.filtered) face.filtered.position = face.zero;
+  face.calibration = null;
 }
 async function makeFaceDetector(runningMode) {
   const [mp, files] = await getVisionFiles();
@@ -2389,13 +2482,13 @@ function stopFaceCamera(message = 'カメラを停止しました。') {
   faceVideo.srcObject = null;
   face.detector?.close();
   Object.assign(face, { state: 'off', stream: null, detector: null, lastFrame: -1, next: 0, seen: -Infinity,
-    sample: null, filtered: null, zero: null, headZero: null, format: '', target: null,
-    targetSource: null, findingTarget: false, targetStatus: '' });
+    sample: null, filtered: null, zero: null, headZero: null, mouthZero: null, calibration: [], format: '' });
   updateUI(); faceStatus(message); dirty = true;
 }
 async function startFaceCamera() {
   if (!navigator.mediaDevices?.getUserMedia) { faceStatus('HTTPSで開くと前面カメラを使えます。'); return; }
   const session = ++face.session;
+  zeroFace();
   face.state = 'starting'; updateUI(); faceStatus('前面カメラの使用を許可してください。');
   let stage = 'permission';
   try {
@@ -2423,26 +2516,106 @@ async function startFaceCamera() {
       : '顔の追跡モデルを読み込めませんでした。通信を確認してもう一度開始してください。');
   }
 }
-function facePair(a,b) { return a.x <= b.x ? [a.x,a.y,b.x,b.y] : [b.x,b.y,a.x,a.y]; }
-async function findPhotoFace(source, session) {
+const FACE_POINTS = {
+  eyeL: '画面左の目', eyeR: '画面右の目', nose: '鼻先', cornerL: '画面左の口角', cornerR: '画面右の口角',
+  upper: '上唇の内側', lower: '下唇の内側',
+};
+const FACE_KEY = 'nozoki.face.';
+let photoEdits = {}, selectedFacePoint = 'eyeL', placeSelectedFacePoint = false, faceDepthPreview = false;
+const samplePhotoPoints = {
+  eyeL: [826/1800,600/2400], eyeR: [974/1800,600/2400], nose: [900/1800,645/2400],
+  cornerL: [884/1800,688/2400], cornerR: [916/1800,688/2400], upper: [900/1800,692/2400], lower: [900/1800,695/2400],
+};
+function loadPhotoPoints(key) {
+  photoEdits = {}; selectedFacePoint = 'eyeL'; placeSelectedFacePoint = false; faceDepthPreview = false;
+  if (face.targetSource !== img?.src) face.targetStatus = '';
+  try {
+    const stored = JSON.parse(localStorage.getItem(FACE_KEY + key) || '{}');
+    for (const k of Object.keys(FACE_POINTS)) {
+      const p = stored[k];
+      if (Array.isArray(p) && p.length >= 2 && p.slice(0,2).every(v => Number.isFinite(v) && v >= 0 && v <= 1))
+        photoEdits[k] = [p[0],p[1],Number.isFinite(p[2]) ? clamp(p[2],0,1) : null];
+    }
+  } catch {}
+}
+function savePhotoPoints() {
+  if (imgKey && Object.keys(photoEdits).length) {
+    try { localStorage.setItem(FACE_KEY + imgKey, JSON.stringify(photoEdits)); } catch {}
+  }
+}
+function photoPoints() {
+  const auto = imgKey === 'sample-char' ? samplePhotoPoints : face.targetSource === img?.src ? face.target : null;
+  return { ...auto, ...photoEdits };
+}
+function pointDepth(p) { return p[2] ?? (depth ? depthAt(p[0],p[1]) : 0.6); }
+function updateFaceTools() {
+  $('#facePoint').value = selectedFacePoint;
+  $('#btnPhotoFace').disabled = face.findingTarget;
+  const p = photoPoints()[selectedFacePoint];
+  const z = p ? pointDepth(p) : 0;
+  $('#pointDepth').disabled = !p; $('#pointDepth').value = z; $('#pointDepthOut').textContent = p ? z.toFixed(2) : '—';
+  $('#btnSurfaceDepth').disabled = !p || !depth;
+  const preview = $('#btnFaceDepthPreview');
+  preview.disabled = !depth;
+  preview.setAttribute('aria-pressed',String(faceDepthPreview));
+  preview.classList.toggle('on',faceDepthPreview);
+}
+function facePreviewOffset() {
+  const s = scaleAt(view.zoom), shift = Math.min(SW,SH)*0.20/s;
+  return [shift/img.w,shift*0.43/img.h];
+}
+function facePointScreen(p) {
+  const [x,y,w,h] = imageRect();
+  const [px,py] = faceDepthPreview && depth ? facePreviewOffset() : [0,0];
+  const dz = pointDepth(p)-focalNow;
+  return [x+(p[0]-px*dz)*w,y+(p[1]-py*dz)*h];
+}
+function hitFacePoint(x,y) {
+  let best = null, distance = 18;
+  for (const [key,p] of Object.entries(photoPoints())) {
+    const [px,py] = facePointScreen(p), d = Math.hypot(x-px,y-py);
+    if (d < distance) { best = key; distance = d; }
+  }
+  return best;
+}
+function moveFacePoint(x,y) {
+  const uv = screenToUV(x,y,effCenter(),view.zoom);
+  photoEdits[selectedFacePoint] = [...uv.map(v => clamp(v,0,1)), photoEdits[selectedFacePoint]?.[2] ?? null];
+  updateFaceTools(); dirty = true;
+}
+function requestPhotoFace() {
+  if (!img || face.findingTarget) return;
+  if (face.targetSource !== img.src) { face.target = null; face.targetStatus = ''; dirty = true; }
+  face.targetSource = img.src; face.findingTarget = true;
+  if (rigEdit && editMode === 'face') updateFaceTools();
+  findPhotoFace(img.src);
+}
+async function findPhotoFace(source) {
   let detector;
   try {
     detector = await makeFaceDetector('IMAGE');
-    if (session !== face.session || img?.src !== source) return;
+    if (img?.src !== source) return;
     const scale = Math.min(1, 800 / Math.max(img.srcW,img.srcH));
     const input = drawToCanvas(source, Math.max(1,Math.round(img.srcW * scale)), Math.max(1,Math.round(img.srcH * scale)));
     const p = detector.detect(input).faceLandmarks[0];
-    if (p) {
-      const mid = (a,b) => ({ x: (a.x+b.x)/2, y: (a.y+b.y)/2 });
-      face.target = { eyes: facePair(mid(p[33],p[133]),mid(p[263],p[362])), mouth: facePair(p[61],p[291]) };
-      dirty = true;
-    }
+    const xy = n => [p[n].x,p[n].y];
+    const mid = (a,b) => xy(a).map((v,i) => (v+xy(b)[i])*0.5);
+    const pair = (a,b) => a[0] <= b[0] ? [a,b] : [b,a];
+    face.target = null;
+    if (!p) return;
+    const [eyeL,eyeR] = pair(mid(33,133),mid(263,362)), [cornerL,cornerR] = pair(xy(61),xy(291));
+    face.target = { eyeL,eyeR,nose:xy(1),cornerL,cornerR,upper:xy(13),lower:xy(14) };
+    dirty = true;
   } catch (e) { console.warn(e); }
   finally {
     detector?.close();
-    if (session === face.session) {
-      face.findingTarget = false;
-      face.targetStatus = face.target ? '' : ' 写真の顔を検出できませんでした。';
+    face.findingTarget = false;
+    if (img?.src === source) {
+      face.targetStatus = face.target ? '' : ' 写真の顔は「動き」→「表情」で手動設定できます。';
+    }
+    if (rigEdit && editMode === 'face') {
+      updateFaceTools();
+      if (img?.src === source) toast(face.target ? '写真の顔を検出しました' : '顔の点を選び、写真をタップして置いてください');
     }
   }
 }
@@ -2450,12 +2623,14 @@ function cameraFace(result, aspect) {
   const p = result.faceLandmarks[0];
   if (!p) return null;
   const a = p[234], b = p[454], eyeA = p[33], eyeB = p[263], nose = p[1];
-  const size = Math.hypot((b.x-a.x)*aspect, b.y-a.y, (b.z-a.z)*aspect);
+  const distance = (l,r) => Math.hypot((r.x-l.x)*aspect, r.y-l.y, (r.z-l.z)*aspect);
+  // 頬と目の両方を使い、顔の回転や口を開く動きによる距離の誤差を抑える。
+  const size = (distance(a,b) + 1.5 * distance(eyeA,eyeB)) * 0.5;
   if (size < 0.035) return null;
   const scores = result.faceBlendshapes[0]?.categories || [];
   const score = key => scores.find(s => s.categoryName === key)?.score || 0;
   return {
-    position: [(0.5-(a.x+b.x)/2)*aspect, (a.y+b.y)/2-0.5, size],
+    position: [(0.5-(a.x+b.x)/2)*aspect/size, ((a.y+b.y)/2-0.5)/size, Math.log(size)],
     angles: [-Math.atan2(eyeB.y-eyeA.y,(eyeB.x-eyeA.x)*aspect),
       -(nose.x-(eyeA.x+eyeB.x)/2)*aspect/size, (nose.y-(eyeA.y+eyeB.y)/2)/size],
     mouth: [smoothstep(0.08,0.60,score('eyeBlinkLeft')), smoothstep(0.08,0.60,score('eyeBlinkRight')),
@@ -2464,11 +2639,7 @@ function cameraFace(result, aspect) {
 }
 function stepFace(now, dt) {
   if (face.state !== 'on' || !img) return;
-  if (face.targetSource !== img.src && S.faceCopy && !face.findingTarget) {
-    face.targetSource = img.src; face.target = null; face.targetStatus = '';
-    if (imgKey === 'sample-char') face.target = { eyes: [826/1800,600/2400,974/1800,600/2400], mouth: [881/1800,690/2400,919/1800,690/2400] };
-    else { face.findingTarget = true; findPhotoFace(img.src,face.session); }
-  }
+  if (imgKey !== 'sample-char' && face.targetSource !== img.src && S.faceCopy) requestPhotoFace();
   const format = `${faceVideo.videoWidth}x${faceVideo.videoHeight}:${SW > SH}`;
   if (format !== face.format) {
     face.format = format; face.sample = face.filtered = null; zeroFace(); face.seen = -Infinity;
@@ -2480,10 +2651,9 @@ function stepFace(now, dt) {
       face.next = performance.now() + 55; // 描画にも時間を残す
       const sample = cameraFace(result,faceVideo.videoWidth/faceVideo.videoHeight);
       if (sample) {
-        if (now - face.seen > 450) {
-          face.filtered = null; face.sample = sample; zeroFace();
-        }
+        if (now - face.seen > 450 && face.calibration) face.calibration = [];
         face.sample = sample; face.seen = now;
+        collectFaceZero(sample);
       }
     } catch (e) { console.warn(e); stopFaceCamera('カメラの追跡が止まりました。もう一度開始できます。'); return; }
   }
@@ -2494,21 +2664,20 @@ function stepFace(now, dt) {
     faceStatus('前面カメラに顔を向けてください。'); return;
   }
   const { position, angles, mouth } = face.sample;
-  face.headZero ||= angles;
-  const [roll,yaw,pitch] = angles.map((v,i) => clamp(v-face.headZero[i],-0.38,0.38));
+  const [roll,yaw,pitch] = angles.map((v,i) => clamp(v-(face.headZero || angles)[i],-0.38,0.38));
   const f = face.filtered ||= { position, expression: EMPTY_EXPRESSION };
   const ease = (a,b,t) => a.map((v,i) => v + (b[i]-v)*(1-Math.exp(-dt/t)));
   f.position = ease(f.position,position,0.13);
-  f.expression = ease(f.expression,[...mouth,roll,0.9*yaw,0.7*pitch],0.05);
-  faceStatus('顔を追跡中。' + (S.faceCopy ? face.targetStatus : ''));
-  if (rigEdit || heldLook || ptrs.size || anim) return;
-  face.zero ||= f.position;
+  const expression = face.mouthZero ? mouth.map((v,i) => Math.max(0,(v-face.mouthZero[i])/(1-face.mouthZero[i]))) : mouth;
+  f.expression = ease(f.expression,[...expression,roll,0.9*yaw,0.7*pitch],0.05);
+  faceStatus(face.calibration ? '基準を測定中。正面を見てください。' : '顔を追跡中。' + (S.faceCopy ? face.targetStatus : ''));
+  if (!face.zero || face.calibration || rigEdit || heldLook || ptrs.size || anim) return;
   const [x,y,size] = f.position, [x0,y0,size0] = face.zero;
-  // 顔の見かけの大きさで補正し、画面中央から離れた所でも前後の動きを横ずれと誤認しにくくする。
-  const pan = d => Math.sign(d)*Math.max(0,Math.abs(d)-0.015);
-  face.x = S.facePan ? clamp(-S.faceGain*pan(x/size-x0/size0),-0.9,0.9) : 0;
-  face.y = S.facePan ? clamp(-S.faceGain*pan(y/size-y0/size0),-0.9,0.9) : 0;
-  if (S.faceZoom) view.zoom = clamp(face.zoom * Math.pow(size/size0,1.45),minZoom(),maxZoom());
+  const outside = (d, dead) => Math.sign(d)*Math.max(0,Math.abs(d)-dead);
+  face.x = S.facePan ? clamp(-1.9*S.faceGain*outside(x-x0,0.02),-1.25,1.25) : 0;
+  face.y = S.facePan ? clamp(-2.35*S.faceGain*outside(y-y0,0.02),-1.25,1.25) : 0;
+  // 常に同じ基準倍率から計算し、顔を見失っても基準をずらさない。
+  if (S.faceZoom) view.zoom = clamp(face.zoom * Math.exp(1.25 * outside(size-size0,0.045)),minZoom(),maxZoom());
 }
 async function autoRig() {
   if (!img) return;
@@ -2593,12 +2762,27 @@ function drawOverlay() {
   }
   // 画像の枠（縮小すると、外にも骨格の点を置ける）
   ovx.setLineDash([6, 6]); ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(255,255,255,.6)'; ovx.strokeRect(x0, y0, iw, ih); ovx.setLineDash([]);
-  if (mask && !cutM) { ovx.globalAlpha = paint ? 0.55 : 0.3; ovx.drawImage(mask.cv, x0, y0, iw, ih); ovx.globalAlpha = 1; }
-  if (rig) drawSkeleton(paint || cutM ? 0.3 : 1, !paint && !cutM);
+  if (mask && !cutM && editMode !== 'face') { ovx.globalAlpha = paint ? 0.55 : 0.3; ovx.drawImage(mask.cv, x0, y0, iw, ih); ovx.globalAlpha = 1; }
+  if (editMode === 'face') drawFacePoints();
+  else if (rig) drawSkeleton(paint || cutM ? 0.3 : 1, !paint && !cutM);
   if ((paint || cutM) && cursor) {
     ovx.beginPath(); ovx.arc(cursor.x, cursor.y, brush.size / 2, 0, Math.PI * 2);
     ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.stroke();
     ovx.lineWidth = 1.5; ovx.strokeStyle = cutM ? (brush.cmat === 'sub' ? '#ff6b6b' : '#ffffff') : brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
+  }
+}
+function drawFacePoints() {
+  const points = photoPoints();
+  ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(128,229,255,.8)';
+  for (const [a,b] of [['eyeL','nose'],['eyeR','nose'],['nose','upper'],['cornerL','upper'],['upper','cornerR'],['cornerL','lower'],['lower','cornerR']]) {
+    if (!points[a] || !points[b]) continue;
+    ovx.beginPath(); ovx.moveTo(...facePointScreen(points[a])); ovx.lineTo(...facePointScreen(points[b])); ovx.stroke();
+  }
+  for (const [key,p] of Object.entries(points)) {
+    const [x,y] = facePointScreen(p), selected = key === selectedFacePoint;
+    ovx.beginPath(); ovx.arc(x,y,selected ? 6 : 4,0,Math.PI*2);
+    ovx.strokeStyle = '#181826'; ovx.lineWidth = 2; ovx.stroke();
+    ovx.fillStyle = selected ? '#ffd166' : '#80e5ff'; ovx.fill();
   }
 }
 function drawSkeleton(alpha, handles) {
@@ -2638,6 +2822,8 @@ function updateRigBar() {
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
   document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
   $('#boneTools').hidden = editMode !== 'bone'; $('#paintTools').hidden = editMode !== 'paint'; $('#cutTools').hidden = editMode !== 'cut';
+  $('#faceTools').hidden = editMode !== 'face';
+  if (editMode === 'face') updateFaceTools();
   $('#softTools').hidden = editMode !== 'bone' || !rig;
   if (rig) {
     const v = softOf(selBone), m = mirrorJoint(selBone);
@@ -2645,11 +2831,13 @@ function updateRigBar() {
     $('#softPair').parentElement.hidden = !m;
     $('#btnSoftAll').disabled = !rig.soft || Object.values(rig.soft).every((x) => x === 1);
   }
-  $('#rigHint').textContent = editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig ? HINT.bone : HINT.bone0;
+  $('#rigHint').textContent = editMode === 'face' ? (faceDepthPreview ? '斜め表示で点と顔のずれを見ながら奥行きを調整。点を置き直すときは正面に戻します。'
+    : 'ピンチで拡大し、点を選んでタップ、または点をドラッグ。奥行きは右ほど手前です。')
+    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig ? HINT.bone : HINT.bone0;
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth;
 }
-function setEditMode(m) { editMode = m; cursor = null; updateRigBar(); dirty = true; }
+function setEditMode(m) { editMode = m; cursor = null; placeSelectedFacePoint = faceDepthPreview = false; updateRigBar(); dirty = true; }
 // 編集用の表示：画像全体が下の操作パネルより上に、まわりに余白をとって収まるように縮める
 function editFit() {
   const r = $('#rigbar').getBoundingClientRect(), top = 14 + ($('#safeProbe').offsetHeight || 0), bottom = (r.height ? r.top : SH) - 14;
@@ -2668,12 +2856,12 @@ function openRigEdit() {
 }
 function endRigEdit(apply = true) {
   if (!rigEdit) return;
-  if (g?.type === 'paint' || g?.type === 'joint') g = null;
+  if (g?.type === 'paint' || g?.type === 'joint' || g?.type === 'facePoint' || g?.type === 'faceTap') g = null;
   rigEdit = false; cursor = null; document.body.classList.remove('rig-edit'); $('#rigbar').hidden = true;
   ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
   const p = editPrev || { zoom: 1, ax: 0.5, ay: 0.5 }; editPrev = null;
   if (apply) {
-    saveRig(); saveMask(); saveCut();
+    saveRig(); saveMask(); saveCut(); savePhotoPoints();
     if (cutChanged) buildLayers();
     if (!S.rigOn && (rig || mask)) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
     resetPhys(); buildWeights();
@@ -2730,8 +2918,24 @@ $('#btnSampleChar').addEventListener('click', loadCharSample);
 $('#btnRig').addEventListener('click', () => (rigEdit ? endRigEdit(true) : openRigEdit()));
 $('#btnRigDone').addEventListener('click', () => {
   endRigEdit(true);
-  toast(rig || mask ? '傾けたり、本体を揺すったりすると揺れます' : '骨格も揺れる範囲もないので、揺れません', 3000);
+  toast(editMode === 'face' ? '表情の点を保存しました' : rig || mask ? '傾けたり、本体を揺すったりすると揺れます' : '骨格も揺れる範囲もないので、揺れません', 3000);
 });
+for (const [value,label] of Object.entries(FACE_POINTS)) $('#facePoint').add(new Option(label,value));
+$('#facePoint').addEventListener('change', e => { selectedFacePoint = e.target.value; placeSelectedFacePoint = true; updateFaceTools(); });
+$('#btnPhotoFace').addEventListener('click', () => { if (imgKey !== 'sample-char') requestPhotoFace(); else toast('人物サンプルには顔の点が入っています'); });
+$('#pointDepth').addEventListener('input', e => {
+  const p = photoPoints()[selectedFacePoint];
+  if (!p) return;
+  photoEdits[selectedFacePoint] = [p[0],p[1],+e.target.value];
+  updateFaceTools(); savePhotoPoints(); dirty = true;
+});
+$('#btnSurfaceDepth').addEventListener('click', () => {
+  const p = photoPoints()[selectedFacePoint];
+  if (!p) return;
+  photoEdits[selectedFacePoint] = [p[0],p[1],null];
+  updateFaceTools(); savePhotoPoints(); dirty = true;
+});
+$('#btnFaceDepthPreview').addEventListener('click', () => { faceDepthPreview = !faceDepthPreview; updateRigBar(); dirty = true; });
 $('#btnRigAuto').addEventListener('click', autoRig);
 $('#btnRigTpl').addEventListener('click', () => { if (!img) return; rig = keepSoft(templateRig()); saveRig(); updateRigBar(); dirty = true; });
 $('#softVal').addEventListener('input', (e) => {
