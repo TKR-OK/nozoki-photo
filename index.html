@@ -98,7 +98,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.9</small></h1>
+  <h1>のぞきフォト<small>試作 v0.10</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -115,6 +115,7 @@
   <button class="btn" id="btnEstimate">深度を推定</button>
   <button class="btn" id="btnView">深度表示</button>
   <button class="btn" id="btnRig">動き</button>
+  <button class="btn" id="btnFace">顔で操作</button>
   <span class="sp"></span>
   <button class="btn" id="btnMotion">傾き: オフ</button>
   <button class="btn" id="btnRecenter">基準リセット</button>
@@ -122,6 +123,7 @@
 </div>
 
 <div id="notice"></div>
+<video id="faceVideo" playsinline muted aria-hidden="true" style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
 <div id="hud"></div>
 <div id="toast"></div>
 <div id="busy"><div class="spin"></div><div id="busyText">準備中…</div></div>
@@ -203,6 +205,16 @@
   <p class="note">頭の骨格があると首が動きます。まばたきには両目の位置を使います。以前の画像は「動き」で骨格を再推定すると目の位置も保存されます。</p>
   <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p>
 
+  <h3 id="faceSettings">前面カメラで操作</h3>
+  <button class="btn" id="btnCamera">カメラを開始</button>
+  <button class="btn" id="btnFaceZero" disabled>今の顔の位置を基準に</button>
+  <p class="note" id="faceStatus" role="status">カメラ映像は端末内で処理します。</p>
+  <label class="chk"><input type="checkbox" data-k="faceCopy">写真の人物に表情と首の動きを移す</label>
+  <label class="chk"><input type="checkbox" data-k="facePan">顔を上下左右に動かして見渡す</label>
+  <label class="chk"><input type="checkbox" data-k="faceZoom">顔を近づけて拡大、遠ざけて縮小</label>
+  <div class="field"><div class="lab"><label for="faceGain">顔で見渡す感度</label><output></output></div>
+    <input id="faceGain" type="range" data-k="faceGain" min="0.25" max="3" step="0.05" data-fmt="倍"></div>
+
   <h3>切り抜きと影</h3>
   <div class="field"><div class="lab"><label for="edgeBlur">人物の縁のぼかし</label><output></output></div>
     <input id="edgeBlur" type="range" data-k="edgeBlur" min="0" max="2" step="0.1" data-fmt="%"></div>
@@ -235,11 +247,12 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
 const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
+const FACE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task';
 
 const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -255,6 +268,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
+  faceCopy: true, facePan: true, faceZoom: true, faceGain: 1,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
@@ -295,6 +309,7 @@ function onSettingChanged(k) {
   if (k === 'focalAuto') $('#focalRange').disabled = S.focalAuto;
   if (k === 'orient') { orient.until = performance.now() + 3000; refreshOrient(); }
   if (k === 'rigOn' || k === 'cutOn') { resetPhys(); updateUI(); }
+  if (k === 'faceZoom' || k === 'facePan') rebaseFaceView();
   if (k === 'shadowBlur') { clearTimeout(onSettingChanged.t); onSettingChanged.t = setTimeout(reshade, 80); }
   dirty = true;
 }
@@ -330,6 +345,10 @@ uniform float uEdgeWidth;
 uniform vec2 uViewCenter, uSpan, uGaze;
 uniform vec4 uEyes;
 uniform float uBlink, uEyeHeight;
+uniform vec2 uLiveBlink;
+uniform vec4 uMouth;
+uniform vec2 uMouthMove;
+uniform vec3 uFaceTurn;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
 uniform vec2 uTexSize;        // 色の画像の大きさ（px）
 uniform float uFocal, uDInv, uDMin, uDMax, uFMin, uShadow, uProbeMin;
@@ -386,20 +405,44 @@ float march(vec2 b, int L, float hTop, float hBot, int n) {
 vec3 colorAt(vec2 q, vec2 gx, vec2 gy) { vec4 t = textureGrad(uColor, q, gx, gy); return mix(uBg, t.rgb, t.a); }
 // 元画像の目の上下だけを縮める。傾いた顔でも両目を結ぶ向きに沿わせる。
 vec2 blinkUV(vec2 q) {
-  if (uBlink <= 0.0) return q;
+  if (uBlink <= 0.0 && max(uLiveBlink.x,uLiveBlink.y) <= 0.0) return q;
   vec2 left = (q - uEyes.xy) * uTexSize, right = (q - uEyes.zw) * uTexSize;
   vec2 axis = left - right;
   float span = max(length(axis), 1.0);
   axis /= span;
   vec2 normal = vec2(-axis.y, axis.x);
-  vec2 delta = dot(left,left) < dot(right,right) ? left : right;
+  bool first = dot(left,left) < dot(right,right);
+  vec2 delta = first ? left : right;
   float x = abs(dot(delta,axis)) / span, y = dot(delta,normal) / span;
   float outer = uEyeHeight * 1.65;
   if (x >= 0.45 || abs(y) >= outer) return q;
-  float inner = uEyeHeight * (1.0 - 0.88 * uBlink * (1.0 - smoothstep(0.19,0.45,x)));
+  float blink = max(uBlink, first ? uLiveBlink.x : uLiveBlink.y);
+  float inner = uEyeHeight * (1.0 - 0.88 * blink * (1.0 - smoothstep(0.19,0.45,x)));
   float dy = abs(y) < inner ? abs(y) * (uEyeHeight / inner - 1.0)
                             : (outer - abs(y)) * (uEyeHeight - inner) / (outer - inner);
   return q + normal * (sign(y) * dy * span) / uTexSize;
+}
+vec2 expressionUV(vec2 q) {
+  if (dot(uFaceTurn,uFaceTurn) > 0.0) {
+    vec2 center = (uEyes.xy + uEyes.zw + uMouth.xy + uMouth.zw) * 0.25;
+    vec2 p = (q - center) * uTexSize;
+    float span = max(1.0, length((uEyes.xy - uEyes.zw) * uTexSize));
+    float w = 1.0 - smoothstep(0.4,1.45,length(p / span));
+    q -= w * (uFaceTurn.xy * span + uFaceTurn.z * vec2(-p.y,p.x)) / uTexSize;
+  }
+  q = blinkUV(q);
+  if (dot(uMouthMove,uMouthMove) <= 0.0) return q;
+  vec2 center = (uMouth.xy + uMouth.zw) * 0.5;
+  vec2 across = (uMouth.zw - uMouth.xy) * uTexSize;
+  float span = max(length(across), 1.0);
+  across /= span;
+  vec2 down = vec2(-across.y,across.x);
+  vec2 p = (q - center) * uTexSize / span;
+  float x = dot(p,across), y = dot(p,down);
+  float w = (1.0 - smoothstep(0.36,0.78,abs(x))) * (1.0 - smoothstep(0.07,0.52,abs(y)));
+  float open = uMouthMove.x * (max(y,0.0) + min(y,0.0)*0.30) * 0.9;
+  float smile = uMouthMove.y * smoothstep(0.15,0.52,abs(x)) * 0.16;
+  return q + down * w * (smile - open) * span / uTexSize;
 }
 // 段差のすき間（光線が段差の壁に当たった所）：引き伸ばされた色の代わりに、背景側の縁の色をぼかしながら、
 // 手前の物に近いほど暗くして影に見せる（切り抜いていない画像だけ）
@@ -437,7 +480,7 @@ void main() {
     float h = uDMin; vec2 uv = b;
     if (uSteps > 0) { h = march(b, 0, uDMax, uDMin, uSteps); uv = P(b, h); }
     if (uMode == 1) c = vec3(Dl(uv, 0));
-    else { c = colorAt(blinkUV(Wl(uv, 0)), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
+    else { c = colorAt(expressionUV(Wl(uv, 0)), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
   } else {
     // 人物の層
     float hF; vec2 uvF = b;
@@ -449,7 +492,7 @@ void main() {
     vec3 person = vec3(0.0);
     if (hF > -0.5) {
       vec2 qF = Wl(uvF, 1);
-      person = uMode == 1 ? vec3(hF) : colorAt(blinkUV(qF), gx, gy);
+      person = uMode == 1 ? vec3(hF) : colorAt(expressionUV(qF), gx, gy);
       alpha = 1.0;
       if (uEdgeWidth > 0.0 && uMode != 1) {
         float inward = textureLod(uEdge, qF, 0.0).r * 255.0 / 3.0 - 0.5;
@@ -904,7 +947,7 @@ function gazeSkew(z) {
 }
 function panOffset(z) {
   const s = scaleAt(z), [x,y] = gazeDirection(z,true);
-  return [S.pan*x*Math.max(0,1-SW/(s*img.w)),S.pan*y*Math.max(0,1-SH/(s*img.h))];
+  return [(S.pan*x + face.x)*Math.max(0,1-SW/(s*img.w)),(S.pan*y + face.y)*Math.max(0,1-SH/(s*img.h))];
 }
 function effCenter(z = view.zoom) { const p = panOffset(z); return clampCenter(view.ax + p[0], view.ay + p[1], z); }
 function screenToUV(x, y, c, z) {
@@ -920,7 +963,7 @@ function placeUV(uv, x, y, z) {
   view.ax=c[0]-p[0]; view.ay=c[1]-p[1];
   dirty = true;
 }
-function resetView() { view.zoom = 1; view.ax = 0.5; view.ay = 0.5; anim = null; recenter(); }
+function resetView() { face.x = face.y = 0; view.zoom = 1; view.ax = 0.5; view.ay = 0.5; anim = null; recenter(); }
 
 // ======================================================================
 // 傾き
@@ -1015,6 +1058,7 @@ function recenter() {
   if (motion.R) motion.w = [motion.R[2], motion.R[5], motion.R[8]];
   gazeOrigin = { x:0, y:0 };
   if (heldLook) heldLook = {x:0,y:0};
+  rebaseFaceView();
   dirty = true;
 }
 async function enableMotion() {
@@ -1086,7 +1130,8 @@ function draw(dt) {
   const [dMin, dMax] = depthRange();
   if (depth && S.parallax > 0 && dMax - dMin > 0.01 && !rigEdit) {
     const soft = (v) => { const u = v / S.range; return u / Math.pow(1 + u * u * u * u, 0.25); };
-    const qx = soft(look.x) * (S.invX ? -1 : 1), qy = soft(look.y) * (S.invY ? -1 : 1);
+    const qx = soft(look.x) * (S.invX ? -1 : 1) + face.x * 0.4;
+    const qy = soft(look.y) * (S.invY ? -1 : 1) - face.y * 0.4;
     // 奥行き差1あたりの最大ずれ（画面px）。拡大しても立体感が強くなりすぎないよう、ズームの0.3乗で増やす
     const shiftCss = 0.05 * S.parallax * Math.min(SW, SH) * Math.pow(view.zoom, 0.3);
     const shiftImg = shiftCss / s;
@@ -1099,8 +1144,12 @@ function draw(dt) {
   const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
-  const blink = warpOn && rig?.parts.head && rig.eyes && S.gestures ? gesture.blink : 0;
-  const key = [c[0], c[1], ...skew, blink, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
+  const live = !rigEdit && S.faceCopy && face.state === 'on';
+  const target = live && face.targetSource === img.src ? face.target : null;
+  const blink = !live && warpOn && rig?.parts.head && rig.eyes && S.gestures ? gesture.blink : 0;
+  const [left,right,open,smile,roll,yaw,pitch] = live && face.filtered ? face.filtered.expression : EMPTY_EXPRESSION;
+  const canTurn = !!target?.mouth, boneTurns = S.rigOn && rig?.parts.head;
+  const key = [c[0], c[1], ...skew, blink, left, right, open, smile, roll, yaw, pitch, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -1109,9 +1158,13 @@ function draw(dt) {
   const u = mainProg.u;
   gl.useProgram(mainProg.p);
   gl.uniform1f(u.uBlink, blink);
-  if (blink) {
-    gl.uniform4fv(u.uEyes, rig.eyes);
+  gl.uniform2f(u.uLiveBlink, target ? left : 0, target ? right : 0);
+  gl.uniform2f(u.uMouthMove, canTurn ? open : 0, canTurn ? smile : 0);
+  gl.uniform3f(u.uFaceTurn, canTurn ? yaw : 0, canTurn ? pitch : 0, canTurn && !boneTurns ? roll : 0);
+  if (target || blink) {
+    gl.uniform4fv(u.uEyes, target?.eyes || rig.eyes);
     gl.uniform1f(u.uEyeHeight, imgKey === 'sample-char' ? 0.36 : 0.13);
+    if (canTurn) gl.uniform4fv(u.uMouth, target.mouth);
   }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img.tex); gl.uniform1i(u.uColor, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.tex : depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
@@ -1138,7 +1191,7 @@ function stepAnim(now) {
   const t = clamp((now - anim.t0) / anim.dur, 0, 1), e = 1 - Math.pow(1 - t, 3);
   view.zoom = Math.exp(Math.log(anim.z0) + (Math.log(anim.z) - Math.log(anim.z0)) * e);
   view.ax = anim.ax0 + (anim.ax - anim.ax0) * e; view.ay = anim.ay0 + (anim.ay - anim.ay0) * e;
-  dirty = true; if (t >= 1) anim = null;
+  dirty = true; if (t >= 1) { anim = null; rebaseFaceView(); }
 }
 
 let lastT = performance.now(), draws = 0, fps = 0, fpsT = lastT, hudT = 0, cleared = false;
@@ -1149,6 +1202,7 @@ function frame(now) {
   look.x = fX.filter(rx, dt); look.y = fY.filter(ry, dt);
   if (rigEdit) { look.x = 0; look.y = 0; }   // 骨格の編集中は傾きを止める
   autoCenter(dt); stepAnim(now);
+  stepFace(now, dt);
   stepRig(dt);
   if (img) { draw(dt); cleared = false; if (rigEdit) drawOverlay(); }
   else if (!cleared) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0.04, 0.04, 0.047, 1); gl.clear(gl.COLOR_BUFFER_BIT); cleared = true; }
@@ -1185,6 +1239,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!rigEdit && ptrs.size === 1) {
     [view.ax,view.ay] = effCenter();
     heldLook = gazeOrigin = {x:look.x,y:look.y};
+    face.x = face.y = 0;
   }
   anim = null;
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
@@ -1239,6 +1294,7 @@ function pointerEnd(e) {
     const center = effCenter(); heldLook = null;
     gazeOrigin = {x:look.x,y:look.y};
     [view.ax,view.ay] = center;
+    rebaseFaceView();
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
   if (g?.type === 'joint') saveRig();
@@ -1256,6 +1312,7 @@ canvas.addEventListener('wheel', (e) => {
   const z = clamp(view.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), minZoom(), maxZoom());
   if (view.zoom < 1.05 && z > view.zoom) recenter();
   placeUV(screenToUV(e.clientX, e.clientY, effCenter(), view.zoom), e.clientX, e.clientY, z);
+  rebaseFaceView();
 }, { passive: false });
 canvas.addEventListener('dblclick', (e) => e.preventDefault());
 function handleTap(x, y) {
@@ -2132,7 +2189,8 @@ function stepRig(dt) {
   }
   const gaze = -look.x * Math.PI / 180 * 0.25;   // 見る人の方へ少し首をかしげる
   const idle = S.idle ? amp : 0;
-  const gesturesOn = S.gestures && rig?.parts.head;
+  const copyHead = S.faceCopy && face.state === 'on';
+  const gesturesOn = !copyHead && S.gestures && rig?.parts.head;
   if (gesturesOn) stepGestures(dt);
   // 縦揺れの入力：前後に傾けた速さと上下の加速。横に振ったときも少し沈んで弾む
   const bodyBob = !!(rig && rig.parts.body && S.bounce > 0), Fb = (Fy + 0.35 * Math.abs(Fx)) * S.bounce;
@@ -2156,7 +2214,10 @@ function stepRig(dt) {
       if (B.parent >= 0) tq -= phys.al[B.parent] * 0.35;   // 親が急に動くと遅れてしなる
       tq *= Math.min(1, sf);   // 固い関節は、速く揺すっても動きにくい
       let tgt = p.g * phys.roll * amp + idle * p.idle[0] * Math.sin(2 * Math.PI * ts / p.idle[1] + p.idle[2] + b * 0.9);
-      if (B.ph === 'head') tgt += (gaze + (gesturesOn ? gesture.target : 0)) * amp;
+      if (B.ph === 'head') {
+        if (copyHead) tgt = (face.filtered?.expression[4] || 0) * amp;
+        else tgt += (gaze + (gesturesOn ? gesture.target : 0)) * amp;
+      }
       // 柔らかさ sf：戻る強さを 1/sf にして、ゆっくり大きく揺れる（減衰は揺れの収まり方が変わらないよう √sf で割る）
       const al = p.k / sf * (tgt * Math.min(sf, 2) - phys.th[b]) - p.c / Math.sqrt(sf) * phys.om[b] + tq;
       phys.al[b] = al; phys.om[b] += al * h; phys.th[b] += phys.om[b] * h;
@@ -2266,16 +2327,188 @@ function rigFromLandmarks(lm) {
   return r;
 }
 let poser = null;
+let visionFiles = null;
+function getVisionFiles() {
+  if (!visionFiles) visionFiles = import(`${MP_URL}/vision_bundle.mjs`).then(async mp =>
+    [mp, await mp.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`)]
+  ).catch(e => { visionFiles = null; throw e; });
+  return visionFiles;
+}
 async function getPoser() {
   if (poser) return poser;
   busy('姿勢推定を準備中…（初回は約25MBのダウンロード）');
-  const mp = await import(`${MP_URL}/vision_bundle.mjs`);
-  const files = await mp.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+  const [mp, files] = await getVisionFiles();
   poser = await mp.PoseLandmarker.createFromOptions(files, {
     baseOptions: { modelAssetPath: POSE_MODEL, delegate: 'CPU' }, runningMode: 'IMAGE', numPoses: 1,
     minPoseDetectionConfidence: 0.3, minPosePresenceConfidence: 0.3,
   });
   return poser;
+}
+
+// 前面カメラは表示や録画に使わず、目印と表情の強さだけをメモリーに持つ。
+const EMPTY_EXPRESSION = [0,0,0,0,0,0,0];
+const faceVideo = $('#faceVideo');
+const face = { state: 'off', stream: null, detector: null, session: 0, lastFrame: -1, next: 0, seen: -Infinity,
+  sample: null, filtered: null, zero: null, headZero: null, x: 0, y: 0, zoom: 1, format: '', target: null,
+  targetSource: null, findingTarget: false, targetStatus: '', status: '' };
+
+function faceStatus(message) {
+  if (message === face.status) return;
+  face.status = message;
+  $('#faceStatus').textContent = message;
+  $('#btnFaceZero').disabled = face.state !== 'on' || !face.sample;
+}
+function rebaseFaceView() {
+  if (img && (face.x || face.y)) {
+    const [x,y] = effCenter();
+    face.x = face.y = 0;
+    const [gx,gy] = panOffset(view.zoom);
+    view.ax = x - gx; view.ay = y - gy;
+    dirty = true;
+  }
+  face.x = face.y = 0;
+  face.zoom = view.zoom;
+  face.zero = face.sample?.position || null;
+  if (face.filtered && face.zero) face.filtered.position = face.zero;
+}
+function zeroFace() {
+  rebaseFaceView();
+  face.headZero = face.sample?.angles || null;
+}
+async function makeFaceDetector(runningMode) {
+  const [mp, files] = await getVisionFiles();
+  return mp.FaceLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'CPU' }, runningMode, numFaces: 1,
+    outputFaceBlendshapes: runningMode === 'VIDEO',
+  });
+}
+function stopFaceCamera(message = 'カメラを停止しました。') {
+  zeroFace();
+  face.session++;
+  face.stream?.getTracks().forEach(track => track.stop());
+  faceVideo.srcObject = null;
+  face.detector?.close();
+  Object.assign(face, { state: 'off', stream: null, detector: null, lastFrame: -1, next: 0, seen: -Infinity,
+    sample: null, filtered: null, zero: null, headZero: null, format: '', target: null,
+    targetSource: null, findingTarget: false, targetStatus: '' });
+  updateUI(); faceStatus(message); dirty = true;
+}
+async function startFaceCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) { faceStatus('HTTPSで開くと前面カメラを使えます。'); return; }
+  const session = ++face.session;
+  face.state = 'starting'; updateUI(); faceStatus('前面カメラの使用を許可してください。');
+  let stage = 'permission';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: 'user' }, width: { ideal: 480 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 },
+    } });
+    if (session !== face.session) { stream.getTracks().forEach(track => track.stop()); return; }
+    face.stream = stream;
+    for (const track of stream.getVideoTracks()) track.addEventListener('ended', () => {
+      if (session === face.session) stopFaceCamera('カメラが停止しました。もう一度開始できます。');
+    });
+    stage = 'video'; faceVideo.srcObject = stream;
+    await faceVideo.play();
+    if (session !== face.session) return;
+    stage = 'model'; faceStatus('顔の追跡を準備中…初回はモデルを読み込みます。');
+    const detector = await makeFaceDetector('VIDEO');
+    if (session !== face.session) { detector.close(); return; }
+    face.detector = detector; face.state = 'on'; updateUI();
+    faceStatus('前面カメラに顔を向けてください。');
+  } catch (e) {
+    if (session !== face.session) return;
+    console.warn(e);
+    stopFaceCamera(stage === 'permission' ? 'カメラを開けませんでした。Safariのカメラ許可を確認してください。'
+      : stage === 'video' ? 'カメラ映像を再生できませんでした。Safariでページを開き直してください。'
+      : '顔の追跡モデルを読み込めませんでした。通信を確認してもう一度開始してください。');
+  }
+}
+function facePair(a,b) { return a.x <= b.x ? [a.x,a.y,b.x,b.y] : [b.x,b.y,a.x,a.y]; }
+async function findPhotoFace(source, session) {
+  let detector;
+  try {
+    detector = await makeFaceDetector('IMAGE');
+    if (session !== face.session || img?.src !== source) return;
+    const scale = Math.min(1, 800 / Math.max(img.srcW,img.srcH));
+    const input = drawToCanvas(source, Math.max(1,Math.round(img.srcW * scale)), Math.max(1,Math.round(img.srcH * scale)));
+    const p = detector.detect(input).faceLandmarks[0];
+    if (p) {
+      const mid = (a,b) => ({ x: (a.x+b.x)/2, y: (a.y+b.y)/2 });
+      face.target = { eyes: facePair(mid(p[33],p[133]),mid(p[263],p[362])), mouth: facePair(p[61],p[291]) };
+      dirty = true;
+    }
+  } catch (e) { console.warn(e); }
+  finally {
+    detector?.close();
+    if (session === face.session) {
+      face.findingTarget = false;
+      face.targetStatus = face.target ? '' : ' 写真の顔を検出できませんでした。';
+    }
+  }
+}
+function cameraFace(result, aspect) {
+  const p = result.faceLandmarks[0];
+  if (!p) return null;
+  const a = p[234], b = p[454], eyeA = p[33], eyeB = p[263], nose = p[1];
+  const size = Math.hypot((b.x-a.x)*aspect, b.y-a.y, (b.z-a.z)*aspect);
+  if (size < 0.035) return null;
+  const scores = result.faceBlendshapes[0]?.categories || [];
+  const score = key => scores.find(s => s.categoryName === key)?.score || 0;
+  return {
+    position: [(0.5-(a.x+b.x)/2)*aspect, (a.y+b.y)/2-0.5, size],
+    angles: [-Math.atan2(eyeB.y-eyeA.y,(eyeB.x-eyeA.x)*aspect),
+      -(nose.x-(eyeA.x+eyeB.x)/2)*aspect/size, (nose.y-(eyeA.y+eyeB.y)/2)/size],
+    mouth: [smoothstep(0.08,0.60,score('eyeBlinkLeft')), smoothstep(0.08,0.60,score('eyeBlinkRight')),
+      smoothstep(0.03,0.65,score('jawOpen')), smoothstep(0.10,0.85,(score('mouthSmileLeft')+score('mouthSmileRight'))/2)],
+  };
+}
+function stepFace(now, dt) {
+  if (face.state !== 'on' || !img) return;
+  if (face.targetSource !== img.src && S.faceCopy && !face.findingTarget) {
+    face.targetSource = img.src; face.target = null; face.targetStatus = '';
+    if (imgKey === 'sample-char') face.target = { eyes: [826/1800,600/2400,974/1800,600/2400], mouth: [881/1800,690/2400,919/1800,690/2400] };
+    else { face.findingTarget = true; findPhotoFace(img.src,face.session); }
+  }
+  const format = `${faceVideo.videoWidth}x${faceVideo.videoHeight}:${SW > SH}`;
+  if (format !== face.format) {
+    face.format = format; face.sample = face.filtered = null; zeroFace(); face.seen = -Infinity;
+  }
+  if (now >= face.next && faceVideo.readyState >= 2 && faceVideo.currentTime !== face.lastFrame) {
+    face.lastFrame = faceVideo.currentTime;
+    try {
+      const result = face.detector.detectForVideo(faceVideo,now);
+      face.next = performance.now() + 55; // 描画にも時間を残す
+      const sample = cameraFace(result,faceVideo.videoWidth/faceVideo.videoHeight);
+      if (sample) {
+        if (now - face.seen > 450) {
+          face.filtered = null; face.sample = sample; zeroFace();
+        }
+        face.sample = sample; face.seen = now;
+      }
+    } catch (e) { console.warn(e); stopFaceCamera('カメラの追跡が止まりました。もう一度開始できます。'); return; }
+  }
+  const visible = face.sample && now - face.seen <= 450;
+  if (!visible) {
+    face.sample = null;
+    if (face.filtered) face.filtered.expression = face.filtered.expression.map(v => v * Math.exp(-dt/0.11));
+    faceStatus('前面カメラに顔を向けてください。'); return;
+  }
+  const { position, angles, mouth } = face.sample;
+  face.headZero ||= angles;
+  const [roll,yaw,pitch] = angles.map((v,i) => clamp(v-face.headZero[i],-0.38,0.38));
+  const f = face.filtered ||= { position, expression: EMPTY_EXPRESSION };
+  const ease = (a,b,t) => a.map((v,i) => v + (b[i]-v)*(1-Math.exp(-dt/t)));
+  f.position = ease(f.position,position,0.13);
+  f.expression = ease(f.expression,[...mouth,roll,0.9*yaw,0.7*pitch],0.05);
+  faceStatus('顔を追跡中。' + (S.faceCopy ? face.targetStatus : ''));
+  if (rigEdit || heldLook || ptrs.size || anim) return;
+  face.zero ||= f.position;
+  const [x,y,size] = f.position, [x0,y0,size0] = face.zero;
+  // 顔の見かけの大きさで補正し、画面中央から離れた所でも前後の動きを横ずれと誤認しにくくする。
+  const pan = d => Math.sign(d)*Math.max(0,Math.abs(d)-0.015);
+  face.x = S.facePan ? clamp(-S.faceGain*pan(x/size-x0/size0),-0.9,0.9) : 0;
+  face.y = S.facePan ? clamp(-S.faceGain*pan(y/size-y0/size0),-0.9,0.9) : 0;
+  if (S.faceZoom) view.zoom = clamp(face.zoom * Math.pow(size/size0,1.45),minZoom(),maxZoom());
 }
 async function autoRig() {
   if (!img) return;
@@ -2427,6 +2660,7 @@ function editFit() {
 function fitEdit() { if (!rigEdit || !img) return; const f = editFit(); animateTo(f.z, f.ax, f.ay); }
 function openRigEdit() {
   if (!img) return;
+  rebaseFaceView();
   editPrev = { zoom: view.zoom, ax: view.ax, ay: view.ay };
   rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
   closePanel(); updateRigBar(); updateUI(); dirty = true;
@@ -2472,6 +2706,9 @@ function updateUI() {
   $('#lblDepth').classList.toggle('disabled', !has);
   $('#btnView').classList.toggle('on', mode === 1);
   $('#btnRig').classList.toggle('on', rigEdit || !!((rig || mask) && S.rigOn));
+  $('#btnFace').disabled = !has;
+  $('#btnFace').classList.toggle('on', face.state !== 'off');
+  $('#btnCamera').textContent = face.state === 'off' ? 'カメラを開始' : 'カメラを停止';
   const mb = $('#btnMotion'); mb.textContent = MOTION_LABEL[motion.state] || motion.state; mb.classList.toggle('on', motion.state === 'on');
   const n = $('#notice'); let html = '';
   if (has && !depth) html = '<span>深度マップがありません</span><button class="btn" data-act="depthfile">深度を読込</button><button class="btn" data-act="estimate">深度を推定</button>';
@@ -2537,6 +2774,13 @@ $('#btnEstimate').addEventListener('click', estimateDepth);
 $('#btnView').addEventListener('click', () => { mode ^= 1; dirty = true; updateUI(); });
 $('#btnMotion').addEventListener('click', () => { if (motion.state === 'on') disableMotion(); else enableMotion(); });
 $('#btnRecenter').addEventListener('click', () => { recenter(); toast('今の持ち方を基準にしました'); });
+$('#btnFace').addEventListener('click', () => { openPanel(); $('#panel').scrollTop = $('#faceSettings').offsetTop - 12; });
+$('#btnCamera').addEventListener('click', () => { if (face.state === 'off') startFaceCamera(); else stopFaceCamera(); });
+$('#btnFaceZero').addEventListener('click', zeroFace);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && face.state !== 'off') stopFaceCamera('画面を離れたためカメラを停止しました。');
+});
+window.addEventListener('pagehide', () => { if (face.state !== 'off') stopFaceCamera(); });
 $('#btnSettings').addEventListener('click', () => ($('#panel').classList.contains('open') ? closePanel() : openPanel()));
 $('#btnClose').addEventListener('click', closePanel);
 $('#btnSaveDepth').addEventListener('click', saveDepth);
