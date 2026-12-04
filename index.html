@@ -98,7 +98,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.5</small></h1>
+  <h1>のぞきフォト<small>試作 v0.6</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。人物は体が揺れます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -194,8 +194,10 @@
     <input type="range" data-k="sway" min="0" max="2" step="0.05"></div>
   <div class="field"><div class="lab"><span>縦揺れの強さ</span><output></output></div>
     <input type="range" data-k="bounce" min="0" max="2" step="0.05"></div>
-  <div class="field"><div class="lab"><span>塗った範囲の揺れの強さ</span><output></output></div>
-    <input type="range" data-k="jiggle" min="0" max="2" step="0.05"></div>
+  <div class="field"><div class="lab"><label for="hangGain">髪・布の揺れの強さ</label><output></output></div>
+    <input id="hangGain" type="range" data-k="hangGain" min="0" max="2" step="0.05"></div>
+  <div class="field"><div class="lab"><label for="softGain">やわらかブラシの揺れの強さ</label><output></output></div>
+    <input id="softGain" type="range" data-k="softGain" min="0" max="2" step="0.05"></div>
   <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
   <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p>
 
@@ -229,7 +231,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -249,11 +251,18 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: false,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, jiggle: 1.0, cutOn: true, shadow: 0.7, shadowBlur: 3,
+  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
 let S = { ...DEFAULTS };
-try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch {}
+try {
+  const saved = JSON.parse(localStorage.getItem(SKEY) || '{}');
+  Object.assign(S, saved);
+  if (Number.isFinite(saved.jiggle)) {
+    S.hangGain = saved.hangGain ?? saved.jiggle;
+    S.softGain = saved.softGain ?? saved.jiggle;
+  }
+} catch {}
 const saveSettings = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch {} };
 
 function bindSettings() {
@@ -840,10 +849,12 @@ function clampCenter(cx, cy, z) {
   return [hw >= 0.5 ? 0.5 : clamp(cx, hw, 1 - hw), hh >= 0.5 ? 0.5 : clamp(cy, hh, 1 - hh)];
 }
 // 傾きで見渡す量。等倍では0、拡大するほど効く
+let heldLook = null;
 function panOffset(z) {
   const s = scaleAt(z), L = Math.min(SW, SH);
   const r = smoothstep(1.02, 1.6, z) * S.pan * (S.panInv ? -1 : 1);
-  const lx = clamp(look.x / S.range, -1, 1), ly = clamp(look.y / S.range, -1, 1);
+  const source = heldLook || look;
+  const lx = clamp(source.x / S.range, -1, 1), ly = clamp(source.y / S.range, -1, 1);
   return [lx * r * L / (s * img.w), -ly * r * L / (s * img.h)];
 }
 function effCenter(z = view.zoom) { const p = panOffset(z); return clampCenter(view.ax + p[0], view.ay + p[1], z); }
@@ -1102,6 +1113,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!img) return;
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!rigEdit && ptrs.size === 1) heldLook = { x: look.x, y: look.y };
   anim = null;
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
   if (rigEdit && ptrs.size === 1) {
@@ -1153,15 +1165,21 @@ canvas.addEventListener('pointermove', (e) => {
 function pointerEnd(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
+  if (!ptrs.size && heldLook) {
+    const center = effCenter(); heldLook = null;
+    const p = panOffset(view.zoom);
+    view.ax = center[0] - p[0]; view.ay = center[1] - p[1];
+  }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
   if (g?.type === 'joint') saveRig();
   if (g?.type === 'paint') endPaint(false);
-  if (g?.type === 'pan' && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
+  if (e.type === 'pointerup' && g?.type === 'pan' && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
   if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: 0, moved: true }; }
   else if (ptrs.size === 0) g = null;
 }
 canvas.addEventListener('pointerup', pointerEnd);
 canvas.addEventListener('pointercancel', pointerEnd);
+canvas.addEventListener('lostpointercapture', pointerEnd);
 canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { motion.mouse = null; if (!ptrs.size) cursor = null; } });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault(); if (!img) return;
@@ -1433,6 +1451,33 @@ function paintTarget() {
 function paintPt(m, x, y) { const uv = screenToUV(x, y, effCenter(), view.zoom); return [uv[0] * m.w, uv[1] * m.h]; }
 function paintSeg(T, a, b) {
   const m = T.m, x = m.ctx, r = Math.max(0.7, brush.size / 2 / (scaleAt(view.zoom) * img.w) * m.w);
+  if (T.color === MAT_COLOR.soft) {
+    // 指がゆっくりでも速くても、ひと筆の濃度は中心線からの距離だけで決める。
+    const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) - r)), y0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) - r));
+    const w = Math.min(m.w, Math.ceil(Math.max(a[0], b[0]) + r)) - x0;
+    const h = Math.min(m.h, Math.ceil(Math.max(a[1], b[1]) + r)) - y0;
+    if (w <= 0 || h <= 0) return;
+    const tile = x.getImageData(x0, y0, w, h), base = T.undo[T.undo.length - 1].data;
+    const coverage = g.coverage ??= new Uint8Array(m.w * m.h);
+    const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx*dx + dy*dy, tail = Math.exp(-4.5);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const px = x0+i+0.5-a[0], py = y0+j+0.5-a[1];
+      const t = len2 ? clamp((px*dx+py*dy)/len2, 0, 1) : 0;
+      const d2 = ((px-t*dx)**2 + (py-t*dy)**2) / (r*r);
+      if (d2 >= 1) continue;
+      const ink = Math.round(200 * (Math.exp(-4.5*d2)-tail)/(1-tail));
+      const n = (y0+j)*m.w+x0+i;
+      if (ink <= coverage[n]) continue;
+      coverage[n] = ink;
+      const s = ink/255, under = base[4*n+3]/255*(1-s), alpha = s+under, o = 4*(j*w+i);
+      tile.data[o] = (70*s+base[4*n]*under)/alpha;
+      tile.data[o+1] = (200*s+base[4*n+1]*under)/alpha;
+      tile.data[o+2] = (255*s+base[4*n+2]*under)/alpha;
+      tile.data[o+3] = alpha*255;
+    }
+    x.putImageData(tile,x0,y0);
+    return;
+  }
   x.save(); x.setTransform(1, 0, 0, 1, 0, 0);
   x.globalCompositeOperation = T.color ? 'source-over' : 'destination-out';
   x.strokeStyle = T.color || '#000';
@@ -1715,9 +1760,10 @@ function maskComps(GW, GH, asp) {
   const comps = [], seen = new Uint8Array(N);
   for (const mat of ['hang', 'soft']) {
     const cv = cov[mat]; seen.fill(0);
-    const visit = (n, st) => { if (!seen[n] && cv[n] >= 0.3) { seen[n] = 1; st.push(n); } };
+    const threshold = mat === 'soft' ? 0.025 : 0.3;
+    const visit = (n, st) => { if (!seen[n] && cv[n] >= threshold) { seen[n] = 1; st.push(n); } };
     for (let s = 0; s < N; s++) {
-      if (seen[s] || cv[s] < 0.3) continue;
+      if (seen[s] || cv[s] < threshold) continue;
       const cells = [], st = [s]; seen[s] = 1;
       while (st.length) {
         const c = st.pop(); cells.push(c);
@@ -1739,23 +1785,8 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
     // 上の端を固定し、下ほど大きく動く
     for (const c of cells) { const j = (c / GW) | 0; inner[c] = cover(c) * (j - j0 + 0.5) / (j1 - j0 + 1); }
   } else {
-    // 塗った範囲の外までの距離で、中ほど大きく動く（画像の端は固定しない）
-    const D = new Float32Array(N), INF = 1e6;
-    for (const c of cells) D[c] = INF;
-    for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) {
-      const c = j * GW + i; if (!D[c]) continue; let v = D[c];
-      if (i > 0) v = Math.min(v, D[c - 1] + 1);
-      if (j > 0) { v = Math.min(v, D[c - GW] + 1); if (i > 0) v = Math.min(v, D[c - GW - 1] + 1.414); if (i < GW - 1) v = Math.min(v, D[c - GW + 1] + 1.414); }
-      D[c] = v;
-    }
-    for (let j = GH - 1; j >= 0; j--) for (let i = GW - 1; i >= 0; i--) {
-      const c = j * GW + i; if (!D[c]) continue; let v = D[c];
-      if (i < GW - 1) v = Math.min(v, D[c + 1] + 1);
-      if (j < GH - 1) { v = Math.min(v, D[c + GW] + 1); if (i < GW - 1) v = Math.min(v, D[c + GW + 1] + 1.414); if (i > 0) v = Math.min(v, D[c + GW - 1] + 1.414); }
-      D[c] = v;
-    }
-    let dm = 1; for (const c of cells) if (D[c] < INF && D[c] > dm) dm = D[c];
-    for (const c of cells) inner[c] = cover(c) * smoothstep(0, 1, Math.min(D[c], dm) / dm);
+    // 水色の濃度が、その位置の揺れ幅になる。重ね塗りした山もそのまま残す。
+    for (const c of cells) inner[c] = cv[c];
   }
   // まわりへ少しずつ弱める（境目で画像が裂けたり折り返したりしないように）
   const R = clamp(0.2 * L, 0.025, 0.06) * GH, r = Math.ceil(R), ext = new Float32Array(N);
@@ -1780,6 +1811,7 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
     }
     sm[j * GW + i] = s / k;
   }
+  if (!hang) for (const c of cells) sm[c] = inner[c];
   // 動かせる最大の量は、重みの変わり方の急さで決める（急なところで画像が折り返さないように）
   let gmax = 1e-6; const ids = [], ws = [];
   for (let j = bj0; j <= bj1; j++) for (let i = bi0; i <= bi1; i++) {
@@ -1928,7 +1960,7 @@ function updateWarp() {
 }
 // 塗った範囲のばね。入力：傾けた速さと本体の加速（Fx, Fy）、体の縦揺れ、ついている骨の急な回転、画面の回転（髪・布は重力の向きへ）
 function stepComp(c, h, ts, Fx, Fy, bodyBob) {
-  const k = S.jiggle;
+  const k = c.hang ? S.hangGain : S.softGain;
   if (!k) { c.x = c.y = c.vx = c.vy = 0; return; }
   let px = c.gain * Fx * (c.hang ? 1 : 0.8), py = c.gain * Fy * (c.hang ? 0.45 : 1.2);
   if (bodyBob && c.onBody) py -= phys.bobA * (c.hang ? 0.6 : 1.4);
@@ -2161,7 +2193,7 @@ let editPrev = null;
 const HINT = {
   bone: '点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます。点に触れると、その関節の柔らかさを下で変えられます（左右は画面で見た向き）。2本指で拡大・縮小でき、画像の外にも置けます',
   bone0: '骨格がありません。「自動で推定」か「ひな形」で置きます。骨格を置かずに、塗った範囲だけを揺らすこともできます',
-  paint: '揺らしたい所を指でなぞります。髪・布は上の端を固定して下ほど揺れ、やわらかは周りを固定して中ほど揺れます。2本指で拡大・移動',
+  paint: '髪・布は下ほど揺れます。やわらかは水色が濃いところほど大きく揺れます。指を離して重ね塗りすると濃くなります。2本指で拡大・移動',
   cut: '人物の範囲を決めます（暗くない所が人物）。「深度から自動」で作り、境目の深さで調整し、はみ出しや足りない所はブラシで直します。切り抜くと背景は固定され、人物だけが揺れます',
 };
 // 深度から切り抜きを作り直す（undo：取り消せるよう、今の切り抜きを残す）
