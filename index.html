@@ -15,7 +15,7 @@
   [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; overscroll-behavior: none;
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
-    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #gl { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; touch-action: none; }
   .vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: .35em; min-height: 40px; padding: 0 14px;
@@ -25,11 +25,12 @@
   .btn.on { border-color: var(--acc); color: var(--acc); }
   .btn[disabled], .btn.disabled { opacity: .38; pointer-events: none; }
   .btn.primary { background: var(--fg); color: #111; border-color: transparent; font-weight: 600; min-height: 48px; padding: 0 22px; }
-  #bar { position: fixed; left: 0; right: 0; top: 0; display: flex; gap: 8px; z-index: 5; overflow-x: auto; scrollbar-width: none;
+  #bar { position: fixed; left: 0; right: 0; top: 0; display: flex; gap: 8px; z-index: 5;
     padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
     transition: opacity .25s, transform .25s; }
-  #bar::-webkit-scrollbar { display: none; }
-  #bar .sp { flex: 1; }
+  #barScroll { display: flex; flex: 1; min-width: 0; gap: 8px; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; }
+  #barScroll::-webkit-scrollbar { display: none; }
+  #bar .btn { flex: none; }
   body.ui-hidden #bar, body.ui-hidden #notice { opacity: 0; transform: translateY(-8px); pointer-events: none; }
   body.ui-hidden #notice { transform: translate(-50%, 8px); }
   #start { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -98,7 +99,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.10.1</small></h1>
+  <h1>のぞきフォト<small>試作 v0.10.2</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -110,15 +111,16 @@
 </div>
 
 <div id="bar" hidden>
-  <label class="btn">開く<input type="file" id="fileOpen" accept="image/*" multiple class="vh"></label>
-  <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
-  <button class="btn" id="btnEstimate">深度を推定</button>
-  <button class="btn" id="btnView">深度表示</button>
-  <button class="btn" id="btnRig">動き</button>
-  <button class="btn" id="btnFace">顔で操作</button>
-  <span class="sp"></span>
+  <div id="barScroll">
+    <label class="btn">開く<input type="file" id="fileOpen" accept="image/*" multiple class="vh"></label>
+    <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
+    <button class="btn" id="btnEstimate">深度を推定</button>
+    <button class="btn" id="btnView">深度表示</button>
+    <button class="btn" id="btnRig">動き</button>
+    <button class="btn" id="btnFace">顔で操作</button>
+    <button class="btn" id="btnRecenter">基準リセット</button>
+  </div>
   <button class="btn" id="btnMotion">傾き: オフ</button>
-  <button class="btn" id="btnRecenter">基準リセット</button>
   <button class="btn" id="btnSettings">設定</button>
 </div>
 
@@ -247,7 +249,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.10.1';
+const VERSION = '0.10.2';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -335,12 +337,16 @@ void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
 
+const SAMPLE_EYES = { centers: [826,974], y: 600, width: 120, height: 132, top: 64, imageW: 1800, imageH: 2400 };
+let sampleLidTex = null;
+
 // 深度つき画像をピクセルごとに光線で調べて描く（拡大しても細部が崩れない2.5D描画）
 const FS = `#version 300 es
 precision highp float;
 in vec2 vBase;
 out vec4 outColor;
-uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge;
+uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge, uLidSkin;
+uniform bool uSampleLids;
 uniform float uEdgeWidth;
 uniform vec2 uViewCenter, uSpan, uGaze;
 uniform vec4 uEyes;
@@ -430,7 +436,7 @@ vec2 expressionUV(vec2 q) {
     float w = 1.0 - smoothstep(0.4,1.45,length(p / span));
     q -= w * (uFaceTurn.xy * span + uFaceTurn.z * vec2(-p.y,p.x)) / uTexSize;
   }
-  q = blinkUV(q);
+  if (!uSampleLids) q = blinkUV(q);
   if (dot(uMouthMove,uMouthMove) <= 0.0) return q;
   vec2 center = (uMouth.xy + uMouth.zw) * 0.5;
   vec2 across = (uMouth.zw - uMouth.xy) * uTexSize;
@@ -443,6 +449,35 @@ vec2 expressionUV(vec2 q) {
   float open = uMouthMove.x * (max(y,0.0) + min(y,0.0)*0.30) * 0.9;
   float smile = uMouthMove.y * smoothstep(0.15,0.52,abs(x)) * 0.16;
   return q + down * w * (smile - open) * span / uTexSize;
+}
+// 人物サンプルでは目の絵をそのまま描き、肌の色を取ったまぶたを上から重ねる。
+vec3 expressionColor(vec2 uv, vec2 gx, vec2 gy) {
+  vec2 q = expressionUV(uv);
+  vec3 base = colorAt(q,gx,gy);
+  if (!uSampleLids) return base;
+  vec2 source = q * vec2(${SAMPLE_EYES.imageW}.0,${SAMPLE_EYES.imageH}.0);
+  bool left = source.x < ${(SAMPLE_EYES.centers[0]+SAMPLE_EYES.centers[1])/2}.0;
+  float blink = clamp(max(uBlink,left ? uLiveBlink.x : uLiveBlink.y),0.0,1.0);
+  if (blink <= 0.0) return base;
+  vec2 p = source - vec2(left ? ${SAMPLE_EYES.centers[0]}.0 : ${SAMPLE_EYES.centers[1]}.0,${SAMPLE_EYES.y}.0);
+  vec2 tile = p + vec2(${SAMPLE_EYES.width/2}.0,${SAMPLE_EYES.top}.0);
+  vec2 tileSize = vec2(${SAMPLE_EYES.width}.0,${SAMPLE_EYES.height}.0);
+  if (any(lessThan(tile,vec2(0.0))) || any(greaterThanEqual(tile,tileSize))) return base;
+  vec2 atlas = (tile + vec2(left ? 0.0 : tileSize.x,0.0)) / (tileSize*vec2(2.0,1.0));
+  vec4 skin = textureLod(uLidSkin,atlas,0.0);
+  float side = abs(p.x)/45.0;
+  float arc = sqrt(max(0.0,1.0-side*side));
+  float seam = 8.0*arc;
+  float upper = mix(-56.0*arc-5.0,seam,blink);
+  float lower = mix(54.0*arc+2.0,seam,blink);
+  float gap = smoothstep(upper-1.1,upper+1.1,p.y)*(1.0-smoothstep(lower-1.1,lower+1.1,p.y));
+  float cover = max(1.0-gap,smoothstep(0.93,1.0,blink));
+  float rim = (1.0-smoothstep(36.0,44.0,abs(p.x))) * smoothstep(0.03,0.24,blink);
+  float lash = rim * (1.0-smoothstep(0.7,3.2,abs(p.y-upper)));
+  float above = upper-p.y;
+  float shade = rim * smoothstep(-1.0,2.0,above) * (1.0-smoothstep(2.0,13.0,above));
+  vec3 lid = mix(skin.rgb*(1.0-0.055*shade),vec3(0.22,0.14,0.18),0.82*lash);
+  return mix(base,lid,skin.a*max(cover,lash));
 }
 // 段差のすき間（光線が段差の壁に当たった所）：引き伸ばされた色の代わりに、背景側の縁の色をぼかしながら、
 // 手前の物に近いほど暗くして影に見せる（切り抜いていない画像だけ）
@@ -480,7 +515,7 @@ void main() {
     float h = uDMin; vec2 uv = b;
     if (uSteps > 0) { h = march(b, 0, uDMax, uDMin, uSteps); uv = P(b, h); }
     if (uMode == 1) c = vec3(Dl(uv, 0));
-    else { c = colorAt(expressionUV(Wl(uv, 0)), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
+    else { c = expressionColor(Wl(uv, 0), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
   } else {
     // 人物の層
     float hF; vec2 uvF = b;
@@ -492,7 +527,7 @@ void main() {
     vec3 person = vec3(0.0);
     if (hF > -0.5) {
       vec2 qF = Wl(uvF, 1);
-      person = uMode == 1 ? vec3(hF) : colorAt(expressionUV(qF), gx, gy);
+      person = uMode == 1 ? vec3(hF) : expressionColor(qF, gx, gy);
       alpha = 1.0;
       if (uEdgeWidth > 0.0 && uMode != 1) {
         float inward = textureLod(uEdge, qF, 0.0).r * 255.0 / 3.0 - 0.5;
@@ -777,8 +812,35 @@ function loadSample() {
 const CHAR_RIG = { head: [900, 560], neck: [900, 790], chest: [900, 985], pelvis: [900, 1330],
   shoA: [745, 868], elbA: [668, 1110], handA: [642, 1372], shoB: [1055, 868], elbB: [1132, 1110], handB: [1158, 1372],
   hipA: [830, 1390], kneeA: [806, 1790], footA: [796, 2170], hipB: [970, 1390], kneeB: [994, 1790], footB: [1004, 2170] };
+function sampleEyePixels(ctx) {
+  const { centers,y,width,height,top } = SAMPLE_EYES;
+  return centers.map(x => ctx.getImageData(x-width/2,y-top,width,height).data);
+}
+function makeSampleLidTexture(skin, eyes, finalEyes) {
+  const { width,height } = SAMPLE_EYES;
+  const atlas = new Uint8Array(width*2*height*4);
+  const diff = (a,b,k) => Math.max(Math.abs(a[k]-b[k]),Math.abs(a[k+1]-b[k+1]),Math.abs(a[k+2]-b[k+2]));
+  const neighbors = [[-2,0],[2,0],[0,-2],[0,2]];
+  for (let eye = 0; eye < 2; eye++) {
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = 4*(y*width+x), dst = 4*(y*width*2+eye*width+x);
+      atlas[dst] = skin[eye][i]; atlas[dst+1] = skin[eye][i+1]; atlas[dst+2] = skin[eye][i+2];
+      // 目を描いた範囲を抜き出し、上から前髪が重なる部分にはまぶたを描かない。
+      let strength = diff(skin[eye],eyes[eye],i);
+      // アンチエイリアスの目の輪郭も肌で覆えるよう、範囲を2pxだけ広げる。
+      for (const [dx,dy] of neighbors) {
+        if (x+dx < 0 || x+dx >= width || y+dy < 0 || y+dy >= height) continue;
+        strength = Math.max(strength,diff(skin[eye],eyes[eye],i + 4*(dy*width+dx)));
+      }
+      const visibleEye = smoothstep(1,24,strength);
+      const underHair = smoothstep(2,45,diff(eyes[eye],finalEyes[eye],i));
+      atlas[dst+3] = Math.round(255*visibleEye*(1-underHair));
+    }
+  }
+  return rawTex(atlas,width*2,height);
+}
 function makeCharSample() {
-  const W = 1800, H = 2400;
+  const { imageW: W, imageH: H, centers: eyeCenters } = SAMPLE_EYES;
   const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
   const colC = mk(), depC = mk();
   const c = colC.getContext('2d'), d = depC.getContext('2d');
@@ -849,7 +911,8 @@ function makeCharSample() {
   // 顔
   both((x) => { x.ellipse(900, 575, 182, 196, 0, 0, 7); }, SKIN, rgrad(900, 600, 205, 0.74, 0.16));
   c.fillStyle = 'rgba(255,120,140,.28)'; for (const ex of [785, 1015]) { c.beginPath(); c.ellipse(ex, 665, 46, 24, 0, 0, 7); c.fill(); }
-  for (const ex of [826, 974]) {
+  const lidSkin = sampleLidTex ? null : sampleEyePixels(c);
+  for (const ex of eyeCenters) {
     c.fillStyle = '#fff'; c.beginPath(); c.ellipse(ex, 600, 40, 52, 0, 0, 7); c.fill();
     const ig = c.createLinearGradient(0, 555, 0, 650); ig.addColorStop(0, '#2c1d4a'); ig.addColorStop(1, '#8a5fd0');
     c.fillStyle = ig; c.beginPath(); c.ellipse(ex, 606, 33, 45, 0, 0, 7); c.fill();
@@ -857,6 +920,7 @@ function makeCharSample() {
     c.fillStyle = '#fff'; c.beginPath(); c.arc(ex - 12, 588, 11, 0, 7); c.fill(); c.beginPath(); c.arc(ex + 13, 628, 5, 0, 7); c.fill();
     c.strokeStyle = OUT; c.lineWidth = 7; c.beginPath(); c.ellipse(ex, 598, 44, 52, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
   }
+  const eyes = lidSkin ? sampleEyePixels(c) : null;
   c.strokeStyle = OUT; c.lineWidth = 5; c.beginPath(); c.arc(900, 672, 22, 0.25 * Math.PI, 0.75 * Math.PI); c.stroke();
   c.fillStyle = '#d99a8a'; c.beginPath(); c.arc(900, 645, 4, 0, 7); c.fill();
   // 前髪・横髪
@@ -870,6 +934,7 @@ function makeCharSample() {
   both((x) => { x.moveTo(1050, 410); x.lineTo(960, 345); x.lineTo(975, 470); x.closePath(); x.moveTo(1050, 410); x.lineTo(1140, 345); x.lineTo(1125, 470); x.closePath(); }, '#ff5d8f', gv(0.9), 5);
   both((x) => { x.arc(1050, 410, 26, 0, 7); }, '#e23d74', gv(0.92), 5);
   c.fillStyle = '#ffffff'; for (const [x, y] of [[985, 380], [1000, 440], [1020, 400], [1080, 400], [1100, 440], [1115, 380], [990, 412], [1110, 412]]) { c.beginPath(); c.arc(x, y, 5, 0, 7); c.fill(); }
+  if (lidSkin) sampleLidTex = makeSampleLidTexture(lidSkin,eyes,sampleEyePixels(c));
   return { colC, depC };
 }
 // 人物サンプルの揺れる範囲：横髪とスカートは「髪・布」、リボンは「やわらか」
@@ -969,7 +1034,7 @@ function resetView() { face.x = face.y = 0; view.zoom = 1; view.ax = 0.5; view.a
 // ======================================================================
 // 傾き
 // ======================================================================
-const motion = { state: 'off', R: null, w: null, lastEvt: 0, mouse: null, err: '' };
+const motion = { state: 'off', R: null, w: null, lastEvt: 0, mouse: null, err: '', attempt: 0, timer: 0 };
 const look = { x: 0, y: 0 };   // のぞき込む向き（度）。右の辺を下げると x+、上の辺を奥へ倒すと y+
 let lookSrc = 'なし';
 class OneEuro {
@@ -1036,7 +1101,7 @@ function onOrient(e) {
   const now = performance.now();
   motion.R = rotMatrix(e.alpha || 0, e.beta || 0, e.gamma || 0);
   motion.lastEvt = now;
-  if (motion.state !== 'on') { motion.state = 'on'; orient.until = now + 3000; updateUI(); }
+  if (motion.state !== 'on') { clearTimeout(motion.timer); motion.err = ''; motion.state = 'on'; orient.until = now + 3000; updateUI(); }
   if (now < orient.until && now - orient.t > 150) { orient.t = now; refreshOrient(); }
   if (!motion.w) recenter();
 }
@@ -1063,20 +1128,45 @@ function recenter(rebaseZoom = true) {
   dirty = true;
 }
 async function enableMotion() {
+  if (motion.state === 'asking' || motion.state === 'waiting') return;
   const DOE = window.DeviceOrientationEvent;
   if (!DOE) { motion.state = 'unsupported'; updateUI(); return; }
-  if (typeof DOE.requestPermission === 'function') {
-    motion.state = 'asking'; updateUI();
-    let r = 'denied';
-    try { r = await DOE.requestPermission(); } catch (err) { r = 'error'; motion.err = String(err && err.message || err); }
-    if (r !== 'granted') { motion.state = 'denied'; updateUI(); toast('傾きセンサーを使えませんでした。\nHTTPSで開いているか、Safariの設定を確認してください。', 4500); return; }
+  const requester = typeof DOE.requestPermission === 'function' ? DOE : window.DeviceMotionEvent;
+  const needsPermission = typeof requester?.requestPermission === 'function';
+  const attempt = ++motion.attempt;
+  motion.err = ''; motion.state = needsPermission ? 'asking' : 'waiting'; updateUI();
+  let permission;
+  try {
+    // iPadではタップの呼び出し中に許可を求め、結果を待つ間も受信できるようにする。
+    permission = needsPermission ? requester.requestPermission() : 'granted';
+    window.addEventListener('deviceorientation', onOrient);
+    window.addEventListener('devicemotion', onDevMotion);
+    clearTimeout(motion.timer);
+    motion.timer = setTimeout(() => {
+      if (attempt !== motion.attempt || motion.state !== 'asking') return;
+      motion.state = 'retry'; motion.err = '許可の応答待ち'; updateUI();
+    }, 8000);
+    const result = await permission;
+    if (attempt !== motion.attempt || motion.state === 'on') return;
+    clearTimeout(motion.timer);
+    if (result !== 'granted') throw new Error('センサー使用が許可されませんでした');
+  } catch (err) {
+    if (attempt !== motion.attempt || motion.state === 'on') return;
+    clearTimeout(motion.timer);
+    window.removeEventListener('deviceorientation', onOrient);
+    window.removeEventListener('devicemotion', onDevMotion);
+    motion.state = 'denied'; motion.err = String(err?.message || err); updateUI();
+    toast('傾きセンサーを使えませんでした。Safariの許可を確認してください。', 4500);
+    return;
   }
-  window.addEventListener('deviceorientation', onOrient);
-  window.addEventListener('devicemotion', onDevMotion);   // iOSでは傾きと同じ許可で届く
   motion.state = 'waiting'; updateUI();
-  setTimeout(() => { if (motion.state === 'waiting') { motion.state = 'nosensor'; updateUI(); } }, 1500);
+  motion.timer = setTimeout(() => {
+    if (attempt !== motion.attempt || motion.state !== 'waiting') return;
+    motion.state = needsPermission || isTouch ? 'retry' : 'nosensor'; updateUI();
+  }, 2500);
 }
 function disableMotion() {
+  ++motion.attempt; clearTimeout(motion.timer);
   window.removeEventListener('deviceorientation', onOrient); window.removeEventListener('devicemotion', onDevMotion);
   motion.state = 'off'; motion.R = null; motion.w = null; motion.acc = null; updateUI();
 }
@@ -1160,6 +1250,8 @@ function draw(dt) {
   gl.useProgram(mainProg.p);
   gl.uniform1f(u.uBlink, blink);
   gl.uniform2f(u.uLiveBlink, target ? left : 0, target ? right : 0);
+  const lids = sampleLidTex && imgKey === 'sample-char' && (blink > 0 || (target && Math.max(left,right) > 0));
+  gl.uniform1i(u.uSampleLids,lids ? 1 : 0);
   gl.uniform2f(u.uMouthMove, canTurn ? open : 0, canTurn ? smile : 0);
   gl.uniform3f(u.uFaceTurn, canTurn ? yaw : 0, canTurn ? pitch : 0, canTurn && !boneTurns ? roll : 0);
   if (target || blink) {
@@ -1172,6 +1264,7 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, warpOn ? warpTex : flatDepth); gl.uniform1i(u.uWarp, 2);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.fill : flatDepth); gl.uniform1i(u.uFill, 3);
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.edge : flatDepth); gl.uniform1i(u.uEdge, 4);
+  gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, lids ? sampleLidTex : flatDepth); gl.uniform1i(u.uLidSkin, 5);
   gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
@@ -1337,7 +1430,7 @@ function doubleTap(x, y) {
   animateTo(z, ax, ay);
 }
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault()));
-document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel, #barScroll') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (!img || e.target.closest('input, select')) return;
   if (e.key === 'r') { recenter(); toast('今の持ち方を基準にしました'); }
@@ -2706,7 +2799,7 @@ function toast(t, ms = 2400) { const el = $('#toast'); el.textContent = t; el.cl
 function busy(t) { $('#busy').classList.add('show'); busyText(t); }
 function busyText(t) { $('#busyText').textContent = t; }
 function unbusy() { $('#busy').classList.remove('show'); }
-const MOTION_LABEL = { off: '傾き: オフ', asking: '傾き: 確認中', waiting: '傾き: 待機中', on: '傾き: オン', denied: '傾き: 不許可', unsupported: '傾き: 非対応', nosensor: '傾き: マウス' };
+const MOTION_LABEL = { off: '傾き: オフ', asking: '傾き: 確認中', waiting: '傾き: 待機中', retry: '傾き: 再試行', on: '傾き: オン', denied: '傾き: 不許可', unsupported: '傾き: 非対応', nosensor: '傾き: マウス' };
 function updateUI() {
   const has = !!img;
   ['#btnEstimate', '#btnView', '#btnRecenter', '#btnRig'].forEach((id) => { $(id).disabled = !has; });
