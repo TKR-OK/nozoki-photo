@@ -75,6 +75,9 @@
   #rigbar .hint { max-width: 40em; text-align: center; font-size: 13px; color: var(--mut); }
   #rigbar .grp { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--mut); }
   #rigbar input[type=range] { width: 130px; accent-color: var(--acc); }
+  #rigbar input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--acc); }
+  #rigbar .grp b { color: var(--fg); font-weight: 600; min-width: 5.5em; text-align: center; }
+  #rigbar output { min-width: 3.2em; color: var(--fg); }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
   .seg .btn { border: 0; border-radius: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
   .seg .btn.on { background: var(--fg); color: #111; }
@@ -95,7 +98,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.4</small></h1>
+  <h1>のぞきフォト<small>試作 v0.5</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大すると、傾けて画像の中を見渡せます。人物は体が揺れます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -140,6 +143,11 @@
       <button class="btn" data-part="head">頭</button><button class="btn" data-part="body">胴</button><button class="btn" data-part="arms">腕</button><button class="btn" data-part="legs">脚</button>
     </span>
     <button class="btn" id="btnRigClear">骨格を外す</button>
+  </div>
+  <div class="row" id="softTools" hidden>
+    <span class="grp">柔らかさ<b id="softName"></b><input type="range" id="softVal" min="0" max="3" step="0.1" value="1"><output id="softOut"></output></span>
+    <label class="grp"><input type="checkbox" id="softPair" checked>左右そろえる</label>
+    <button class="btn" id="btnSoftAll">すべて標準</button>
   </div>
   <div class="row" id="paintTools" hidden>
     <span class="seg" id="brushMat"><button class="btn" data-mat="hang"><i class="chip" style="background:#ff9628"></i>髪・布</button><button class="btn" data-mat="soft"><i class="chip" style="background:#46c8ff"></i>やわらか</button><button class="btn" data-mat="erase">消す</button></span>
@@ -195,7 +203,9 @@
   <label class="chk"><input type="checkbox" data-k="cutOn">人物を切り抜いて、背景を固定する（「動き」→「切り抜き」で範囲を作った画像）</label>
   <div class="field"><div class="lab"><span>影の濃さ</span><output></output></div>
     <input type="range" data-k="shadow" min="0" max="1" step="0.05"></div>
-  <p class="note">傾けたときに見える、人物の後ろや段差のすき間の色です。背景側の縁の色をぼかしながら、奥ほど暗くして影のように見せます。0にすると暗くしません。</p>
+  <div class="field"><div class="lab"><span>影のぼかし（切り抜いた人物の影の幅）</span><output></output></div>
+    <input type="range" data-k="shadowBlur" min="0.5" max="10" step="0.5" data-fmt="%"></div>
+  <p class="note">切り抜いた画像では、人物の後ろに人物の形をぼかした影が付きます（内側ほど暗く、外側へも薄く広がります）。ぼかしの幅は画像の長辺に対する割合です。切り抜いていない画像では、傾けたときに見える段差のすき間を、背景側の縁の色をぼかしながら暗くします。濃さを0にすると暗くしません。</p>
 
   <h3>画像</h3>
   <div class="field"><div class="lab"><span>表示用の最大サイズ（長辺）</span></div>
@@ -219,7 +229,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -239,7 +249,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: false,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, jiggle: 1.0, cutOn: true, shadow: 0.7,
+  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, jiggle: 1.0, cutOn: true, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
 let S = { ...DEFAULTS };
@@ -271,6 +281,7 @@ function onSettingChanged(k) {
   if (k === 'focalAuto') $('#focalRange').disabled = S.focalAuto;
   if (k === 'orient') { orient.until = performance.now() + 3000; refreshOrient(); }
   if (k === 'rigOn' || k === 'cutOn') { resetPhys(); updateUI(); }
+  if (k === 'shadowBlur') { clearTimeout(onSettingChanged.t); onSettingChanged.t = setTimeout(reshade, 80); }
   dirty = true;
 }
 
@@ -356,17 +367,24 @@ float march(vec2 b, int L, float hTop, float hBot, int n) {
 }
 vec3 colorAt(vec2 q, vec2 gx, vec2 gy) { vec4 t = textureGrad(uColor, q, gx, gy); return mix(uBg, t.rgb, t.a); }
 // 段差のすき間（光線が段差の壁に当たった所）：引き伸ばされた色の代わりに、背景側の縁の色をぼかしながら、
-// 手前の物に近いほど暗くして影に見せる
+// 手前の物に近いほど暗くして影に見せる（切り抜いていない画像だけ）
 vec3 wallShade(vec2 uv, float hHit, int L, vec3 c) {
   float pl = length(uPar);
   if (pl < 1e-7 || uShadow <= 0.0) return c;
   vec2 nd = uPar / pl;                    // 背景側（光線が来た側）
+  // 壁かどうか：当たった所の奥行きの傾きが、光線の傾きに近い（＝色が引き伸ばされている）所だけ。
+  // 顔のようななだらかな面は、近くに低い所があっても影にしない
+  // （当たった点は1歩ぶんずれることがあるので、1歩ぶんの幅で見る）
+  float e = max(0.5 * uProbeMin, 1.5 * pl * (uDMax - uDMin) / float(max(uSteps, 1)));
+  float k = pl * (Dl(uv - nd * e, L) - Dl(uv + nd * e, L)) / (2.0 * e);
+  float ws = smoothstep(0.35, 0.7, k);
+  if (ws <= 0.0) return c;
   float tmax = max(uTexSize.x, uTexSize.y);
   float off = max(pl * 0.25 * (uDMax - uDMin), uProbeMin);
   float dB = Dl(uv + nd * off, L), dF = Dl(uv - nd * off, L), jump = dF - dB;
   if (dB < -0.5 || jump < 0.04) return c;
   float t = clamp((hHit - dB) / jump, 0.0, 1.0);   // 0：背景の高さ、1：手前の物の高さ
-  float w = smoothstep(0.04, 0.1, jump) * (1.0 - smoothstep(0.86, 0.97, t));
+  float w = ws * smoothstep(0.04, 0.1, jump) * (1.0 - smoothstep(0.86, 0.97, t));
   if (w <= 0.0) return c;
   float lod = mix(0.5, clamp(log2(max(pl * jump * tmax, 1.0)), 0.5, 6.0), t);   // 手前ほど強くぼかす
   vec4 s = textureLod(uColor, Wl(uv + nd * (off + exp2(lod) / tmax), L), lod);
@@ -391,18 +409,18 @@ void main() {
     } else hF = Dl(b, 1);
     if (hF > -0.5) {
       if (uMode == 1) c = vec3(hF);
-      else { c = colorAt(Wl(uvF, 1), gx, gy); if (uSteps > 0) c = wallShade(uvF, hF, 1, c); }
+      else c = colorAt(Wl(uvF, 1), gx, gy);
     } else {
-      // 背景の層（固定）。人物の後ろは、縁の色を内側へぼかして広げ、奥ほど暗くした色
+      // 背景の層（固定）。影は人物の影だけ：人物の後ろは、縁の色を内側へぼかして広げた色で埋め、
+      // 人物の形をぼかした濃さで暗くする（ぼかしは人物の外側へも広がる）
       float hB = uDMin; vec2 uvB = b;
       if (uSteps > 0) { hB = march(b, 2, uDMax, uDMin, uSteps); uvB = P(b, hB); }
       vec2 q = Wl(uvB, 2);
       if (uMode == 1) c = vec3(Dl(uvB, 2));
       else {
-        float hole = textureLod(uDepth, q, 0.0).a;
         vec4 f = textureLod(uFill, q, 0.0);
-        c = mix(colorAt(q, gx, gy), f.rgb * (1.0 - uShadow * f.a), hole);
-        if (uSteps > 0) c = wallShade(uvB, hB, 2, c);
+        float hole = max(textureLod(uDepth, q, 0.0).a, smoothstep(0.0, 0.5, f.a));
+        c = mix(colorAt(q, gx, gy), f.rgb, hole) * (1.0 - uShadow * f.a);
       }
     }
   }
@@ -1089,7 +1107,10 @@ canvas.addEventListener('pointerdown', (e) => {
   if (rigEdit && ptrs.size === 1) {
     if (editMode !== 'bone' && !(e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey))) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
-    if (n) { const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true }; return; }
+    if (n) {
+      const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true };
+      selBone = boneOfJoint(n); updateRigBar(); return;
+    }
   }
   if (ptrs.size === 2 && g?.type === 'paint') endPaint(true);   // 2本目の指：塗り始めたばかりなら取り消して、拡大・移動にする
   if (ptrs.size === 2 && g?.type === 'joint') saveRig();
@@ -1304,6 +1325,15 @@ const PH = {
   shin: { k: 80, c: 10, g: 0.03, f: 0.10, max: 0.04, idle: [0, 1, 0] },
 };
 const NB = BONES.length;
+// 関節ごとの柔らかさ（rig.soft[骨の回る点]、1が標準、0は動かさない、最大3）。左右は画面で見た向き
+const SOFT_NAME = { pelvis: '胴（腰）', neck: '首', shoA: '左の肩', elbA: '左のひじ', shoB: '右の肩', elbB: '右のひじ', hipA: '左脚の付け根', kneeA: '左のひざ', hipB: '右脚の付け根', kneeB: '右のひざ' };
+const softOf = (n) => { const v = rig?.soft?.[n]; return Number.isFinite(v) ? clamp(v, 0, 3) : 1; };
+const boneOfJoint = (n) => (BONES.find((B) => B.a === n) || BONES.find((B) => B.b === n) || BONES[0]).a;
+const mirrorJoint = (n) => (/A$/.test(n) ? n.slice(0, -1) + 'B' : /B$/.test(n) ? n.slice(0, -1) + 'A' : null);
+const softLabel = (v) => (v < 0.05 ? '固定' : v.toFixed(1));
+// 骨格を置き直しても、決めた柔らかさは引き継ぐ
+function keepSoft(r) { if (r && !r.soft && rig?.soft) r.soft = { ...rig.soft }; return r; }
+let selBone = 'neck';
 let rig = null, rigW = null, rigEdit = false, editMode = 'bone', imgKey = '', warpTex = null, warpSize = '';
 const phys = { th: new Float64Array(NB), om: new Float64Array(NB), al: new Float64Array(NB), last: new Float64Array(NB), t: 0, breath: 0, lastBreath: 0,
   lastLook: null, lv: [0, 0], roll0: null, roll: 0, active: false, warpVer: 0,
@@ -1532,23 +1562,6 @@ function dilate(a, W, H, r) {   // 最大値で広げる（半径 r の正方形
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let m = 0; for (let k = Math.max(0, y - r); k <= Math.min(H - 1, y + r); k++) m = Math.max(m, t[k * W + x]); o[y * W + x] = m; }
   return o;
 }
-function chamfer(hole, W, H) {   // 穴の中の各点から、穴の外までの距離
-  const D = new Float32Array(W * H), INF = 1e6;
-  for (let i = 0; i < D.length; i++) D[i] = hole[i] ? INF : 0;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const c = y * W + x; if (!D[c]) continue; let v = D[c];
-    if (x > 0) v = Math.min(v, D[c - 1] + 1);
-    if (y > 0) { v = Math.min(v, D[c - W] + 1); if (x > 0) v = Math.min(v, D[c - W - 1] + 1.414); if (x < W - 1) v = Math.min(v, D[c - W + 1] + 1.414); }
-    D[c] = v;
-  }
-  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
-    const c = y * W + x; if (!D[c]) continue; let v = D[c];
-    if (x < W - 1) v = Math.min(v, D[c + 1] + 1);
-    if (y < H - 1) { v = Math.min(v, D[c + W] + 1); if (x < W - 1) v = Math.min(v, D[c + W + 1] + 1.414); if (x > 0) v = Math.min(v, D[c + W - 1] + 1.414); }
-    D[c] = v;
-  }
-  return D;
-}
 function bilin(a, W, H, k, ch, x, y) {
   x = clamp(x, 0, W - 1); y = clamp(y, 0, H - 1);
   const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(x0 + 1, W - 1), y1 = Math.min(y0 + 1, H - 1), u = x - x0, v = y - y0;
@@ -1625,12 +1638,9 @@ function buildLayers() {
     dw[i] = kd; dvv[i] = dsm[i] * kd;
   }
   const fillC = pushPull(cv, cw, fw, fh, 3), fillD = pushPull(dvv, dw, fw, fh, 1);
-  const dist = chamfer(holeC, fw, fh), dwid = Math.max(3, 0.035 * fh);
   const fill = new Uint8Array(fn * 4);
-  for (let i = 0; i < fn; i++) {
-    for (let c = 0; c < 3; c++) fill[i * 4 + c] = clamp(Math.round(fillC[i * 3 + c]), 0, 255);
-    fill[i * 4 + 3] = Math.round(255 * smoothstep(0, 1, dist[i] / dwid));   // 暗くする割合（縁から中心へ）
-  }
+  for (let i = 0; i < fn; i++) for (let c = 0; c < 3; c++) fill[i * 4 + c] = clamp(Math.round(fillC[i * 3 + c]), 0, 255);
+  shadeFill(fill, hole, fw, fh);
   // 背景の奥行き：人物とそのまわりは、埋めた奥行きへなめらかに置き換える
   const hd = new Float32Array(N);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) hd[y * W + x] = holeD[Math.min(fh - 1, y >> 1) * fw + Math.min(fw - 1, x >> 1)];
@@ -1642,9 +1652,23 @@ function buildLayers() {
     tex[i * 4 + 2] = Math.round(clamp(bd, 0, 1) * 255); tex[i * 4 + 3] = Math.round(smoothstep(0.15, 0.6, Fh[i]) * 255);
     if (Fg[i] > 0.5) { fMax = Math.max(fMax, Rf[i]); if (!notIn[i]) fMin = Math.min(fMin, Rf[i]); }   // 細い毛先などは最も奥の目安に入れない
   }
-  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), res: Math.max(W, H), fMin, fMax, ver: (buildLayers.ver = (buildLayers.ver || 0) + 1),
-    ms: Math.round(performance.now() - t0), area: n / N };
+  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), fillData: fill, hole, fw, fh, res: Math.max(W, H), fMin, fMax,
+    ver: (buildLayers.ver = (buildLayers.ver || 0) + 1), ms: Math.round(performance.now() - t0), area: n / N };
   dirty = true;
+}
+// 影の濃さ（埋めた色の a）：人物の形（背景の穴）をぼかしたもの。縁で半分、内側ほど暗く、外側へも薄く広がる
+function shadeFill(fill, hole, fw, fh) {
+  const r = Math.max(1, Math.round(S.shadowBlur / 100 * Math.max(fw, fh) / 2));
+  const b = boxBlur(boxBlur(boxBlur(hole, fw, fh, r), fw, fh, r), fw, fh, r);
+  for (let i = 0; i < fw * fh; i++) fill[i * 4 + 3] = Math.round(255 * clamp(b[i], 0, 1));
+}
+// 設定の「影のぼかし」を変えたとき：切り抜きは作り直さず、影の濃さだけ作り直す
+function reshade() {
+  if (!layer) return;
+  shadeFill(layer.fillData, layer.hole, layer.fw, layer.fh);
+  gl.bindTexture(gl.TEXTURE_2D, layer.fill);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer.fw, layer.fh, gl.RGBA, gl.UNSIGNED_BYTE, layer.fillData);
+  layer.ver = buildLayers.ver = (buildLayers.ver || 0) + 1; dirty = true;
 }
 // 格子の各マスで、どれだけ人物か（揺れる範囲を人物と背景に振り分ける）
 function cutGrid(GW, GH) {
@@ -1965,16 +1989,18 @@ function stepRig(dt) {
       if (Math.abs(phys.hy) > hm) { phys.hy = Math.sign(phys.hy) * hm; phys.hyV = 0; }
     }
     if (rig) for (let b = 0; b < NB; b++) {
-      const B = BONES[b], p = PH[B.ph];
-      if (!rig.parts[B.part]) { phys.th[b] = phys.om[b] = phys.al[b] = 0; continue; }
+      const B = BONES[b], p = PH[B.ph], sf = softOf(B.a);
+      if (!rig.parts[B.part] || sf < 0.05) { phys.th[b] = phys.om[b] = phys.al[b] = 0; continue; }
       const u = W.g.dir[b];
       let tq = (u[0] * Fy - u[1] * Fx) * p.f * amp;
       if (B.parent >= 0) tq -= phys.al[B.parent] * 0.35;   // 親が急に動くと遅れてしなる
+      tq *= Math.min(1, sf);   // 固い関節は、速く揺すっても動きにくい
       let tgt = p.g * phys.roll * amp + idle * p.idle[0] * Math.sin(2 * Math.PI * ts / p.idle[1] + p.idle[2] + b * 0.9);
       if (B.ph === 'head') tgt += gaze * amp;
-      const al = p.k * (tgt - phys.th[b]) - p.c * phys.om[b] + tq;
+      // 柔らかさ sf：戻る強さを 1/sf にして、ゆっくり大きく揺れる（減衰は揺れの収まり方が変わらないよう √sf で割る）
+      const al = p.k / sf * (tgt * Math.min(sf, 2) - phys.th[b]) - p.c / Math.sqrt(sf) * phys.om[b] + tq;
       phys.al[b] = al; phys.om[b] += al * h; phys.th[b] += phys.om[b] * h;
-      const mx = p.max * Math.max(1, amp);
+      const mx = p.max * sf * Math.max(1, amp);
       if (phys.th[b] > mx) { phys.th[b] = mx; phys.om[b] = Math.min(0, phys.om[b]); }
       if (phys.th[b] < -mx) { phys.th[b] = -mx; phys.om[b] = Math.max(0, phys.om[b]); }
     }
@@ -2100,8 +2126,8 @@ async function autoRig() {
     const P = (i) => (L && L[i] ? [L[i].x, L[i].y, L[i].visibility ?? 1] : null);
     const r = L ? rigFromLandmarks({ nose: P(0), eyeL: P(2), eyeR: P(5), earL: P(7), earR: P(8), shoL: P(11), shoR: P(12), elbL: P(13), elbR: P(14),
       wriL: P(15), wriR: P(16), hipL: P(23), hipR: P(24), kneeL: P(25), kneeR: P(26), ankL: P(27), ankR: P(28) }) : null;
-    if (r) { rig = r; toast('推定しました。ずれている点はドラッグで直せます。', 3500); }
-    else { rig = templateRig(); toast('人物を見つけられませんでした。\nひな形を置いたので、点をドラッグして合わせてください。', 5000); }
+    if (r) { rig = keepSoft(r); toast('推定しました。ずれている点はドラッグで直せます。', 3500); }
+    else { rig = keepSoft(templateRig()); toast('人物を見つけられませんでした。\nひな形を置いたので、点をドラッグして合わせてください。', 5000); }
     saveRig(); updateRigBar(); dirty = true;
   } catch (e) {
     console.error(e);
@@ -2115,7 +2141,7 @@ async function importRigFile(file) {
     let j = JSON.parse(await file.text());
     if (Array.isArray(j)) j = j[0];
     let r = null;
-    if (validRig(j)) r = { v: 1, j: j.j, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON' };
+    if (validRig(j)) r = { v: 1, j: j.j, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
     else if (j && Array.isArray(j.people) && j.people[0]?.pose_keypoints_2d) {
       const k = j.people[0].pose_keypoints_2d, cw = j.canvas_width || img.srcW, ch = j.canvas_height || img.srcH;
       const px = k.some((v, i) => i % 3 !== 2 && v > 1.5);
@@ -2125,7 +2151,7 @@ async function importRigFile(file) {
       if (r) r.src = 'OpenPose';
     }
     if (!r) throw new Error('骨格として読めませんでした');
-    rig = r; saveRig(); updateRigBar(); dirty = true; toast('骨格を読み込みました');
+    rig = keepSoft(r); saveRig(); updateRigBar(); dirty = true; toast('骨格を読み込みました');
   } catch (e) { toast(`読み込めませんでした。\n${e.message || e}`, 4000); }
 }
 
@@ -2133,7 +2159,7 @@ async function importRigFile(file) {
 const ov = $('#ov'), ovx = ov.getContext('2d');
 let editPrev = null;
 const HINT = {
-  bone: '点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます。2本指で拡大・縮小でき、画像の外にも置けます',
+  bone: '点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます。点に触れると、その関節の柔らかさを下で変えられます（左右は画面で見た向き）。2本指で拡大・縮小でき、画像の外にも置けます',
   bone0: '骨格がありません。「自動で推定」か「ひな形」で置きます。骨格を置かずに、塗った範囲だけを揺らすこともできます',
   paint: '揺らしたい所を指でなぞります。髪・布は上の端を固定して下ほど揺れ、やわらかは周りを固定して中ほど揺れます。2本指で拡大・移動',
   cut: '人物の範囲を決めます（暗くない所が人物）。「深度から自動」で作り、境目の深さで調整し、はみ出しや足りない所はブラシで直します。切り抜くと背景は固定され、人物だけが揺れます',
@@ -2193,8 +2219,17 @@ function drawSkeleton(alpha, handles) {
   if (handles) for (const n of JN) {
     const part = PART_OF[n], [x, y] = jointScreen(n), sel = g?.type === 'joint' && g.name === n;
     ovx.globalAlpha = alpha * (rig.parts[part] ? 1 : 0.4);
+    if (n === selBone) {   // 柔らかさを変える関節
+      ovx.beginPath(); ovx.arc(x, y, 19, 0, Math.PI * 2); ovx.lineWidth = 4.5; ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.stroke();
+      ovx.lineWidth = 2; ovx.strokeStyle = '#ffffff'; ovx.stroke();
+    }
     ovx.beginPath(); ovx.arc(x, y, sel ? 15 : n === 'head' ? 12 : 9, 0, Math.PI * 2);
     ovx.fillStyle = PART_COLOR[part]; ovx.fill(); ovx.lineWidth = 2.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.stroke();
+    const sv = softOf(n);
+    if (SOFT_NAME[n] && (sv !== 1 || n === selBone)) {   // 標準でない柔らかさは数字で出す
+      ovx.font = '600 12px system-ui, sans-serif'; ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.fillStyle = '#ffffff';
+      ovx.strokeText(softLabel(sv), x + 16, y - 14); ovx.fillText(softLabel(sv), x + 16, y - 14);
+    }
   }
   ovx.globalAlpha = 1;
 }
@@ -2205,6 +2240,13 @@ function updateRigBar() {
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
   document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
   $('#boneTools').hidden = editMode !== 'bone'; $('#paintTools').hidden = editMode !== 'paint'; $('#cutTools').hidden = editMode !== 'cut';
+  $('#softTools').hidden = editMode !== 'bone' || !rig;
+  if (rig) {
+    const v = softOf(selBone), m = mirrorJoint(selBone);
+    $('#softName').textContent = SOFT_NAME[selBone]; $('#softVal').value = String(v); $('#softOut').textContent = softLabel(v);
+    $('#softPair').parentElement.hidden = !m;
+    $('#btnSoftAll').disabled = !rig.soft || Object.values(rig.soft).every((x) => x === 1);
+  }
   $('#rigHint').textContent = editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig ? HINT.bone : HINT.bone0;
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth;
@@ -2289,7 +2331,15 @@ $('#btnRigDone').addEventListener('click', () => {
   toast(rig || mask ? '傾けたり、本体を揺すったりすると揺れます' : '骨格も揺れる範囲もないので、揺れません', 3000);
 });
 $('#btnRigAuto').addEventListener('click', autoRig);
-$('#btnRigTpl').addEventListener('click', () => { if (!img) return; rig = templateRig(); saveRig(); updateRigBar(); dirty = true; });
+$('#btnRigTpl').addEventListener('click', () => { if (!img) return; rig = keepSoft(templateRig()); saveRig(); updateRigBar(); dirty = true; });
+$('#softVal').addEventListener('input', (e) => {
+  if (!rig) return;
+  const v = +e.target.value; rig.soft = { ...(rig.soft || {}), [selBone]: v };
+  const m = mirrorJoint(selBone); if (m && $('#softPair').checked) rig.soft[m] = v;
+  $('#softOut').textContent = softLabel(v); $('#btnSoftAll').disabled = Object.values(rig.soft).every((x) => x === 1);
+  saveRig(); dirty = true;
+});
+$('#btnSoftAll').addEventListener('click', () => { if (!rig) return; delete rig.soft; saveRig(); updateRigBar(); dirty = true; });
 $('#btnRigClear').addEventListener('click', () => { rig = null; saveRig(); updateRigBar(); dirty = true; });
 $('#fileRig').addEventListener('change', (e) => { importRigFile(e.target.files[0]); e.target.value = ''; });
 $('#rigParts').addEventListener('click', (e) => {
