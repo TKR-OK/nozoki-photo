@@ -98,7 +98,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.8</small></h1>
+  <h1>のぞきフォト<small>試作 v0.9</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -175,6 +175,8 @@
     <input type="range" data-k="parallax" min="0" max="3" step="0.05"></div>
   <div class="field"><div class="lab"><span>見渡す距離（拡大時）</span><output></output></div>
     <input type="range" data-k="pan" min="0" max="3" step="0.05"></div>
+  <div class="field"><div class="lab"><label for="perspective">見下ろし・見上げの遠近感</label><output></output></div>
+    <input id="perspective" type="range" data-k="perspective" min="0" max="2" step="0.05" data-fmt="倍"></div>
   <div class="field"><div class="lab"><span>傾きの範囲</span><output></output></div>
     <input type="range" data-k="range" min="5" max="40" step="1" data-fmt="°"></div>
   <label class="chk"><input type="checkbox" data-k="focalAuto">焦点を自動で合わせる（画面中央）</label>
@@ -197,6 +199,8 @@
   <div class="field"><div class="lab"><span>縦揺れの強さ</span><output></output></div>
     <input type="range" data-k="bounce" min="0" max="2" step="0.05"></div>
   <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
+  <label class="chk"><input type="checkbox" data-k="gestures">ときどき首をかしげる・まばたきする</label>
+  <p class="note">頭の骨格があると首が動きます。まばたきには両目の位置を使います。以前の画像は「動き」で骨格を再推定すると目の位置も保存されます。</p>
   <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p>
 
   <h3>切り抜きと影</h3>
@@ -231,7 +235,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -247,11 +251,11 @@ $('#ver').textContent = `のぞきフォト 試作 v${VERSION}`;
 // 設定
 // ======================================================================
 const DEFAULTS = {
-  parallax: 1.0, pan: 1.2, range: 15, focalAuto: true, focal: 0.6,
+  parallax: 1.0, pan: 1.2, perspective: 1.5, range: 15, focalAuto: true, focal: 0.6,
   autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  orient: 'auto', rigOn: true, sway: 1.0, idle: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
+  orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
 let S = { ...DEFAULTS };
@@ -324,6 +328,8 @@ out vec4 outColor;
 uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge;
 uniform float uEdgeWidth;
 uniform vec2 uViewCenter, uSpan, uGaze;
+uniform vec4 uEyes;
+uniform float uBlink, uEyeHeight;
 uniform vec2 uPar;            // 焦点との奥行き差1あたりの画面上のずれ（画像UV単位）
 uniform vec2 uTexSize;        // 色の画像の大きさ（px）
 uniform float uFocal, uDInv, uDMin, uDMax, uFMin, uShadow, uProbeMin;
@@ -378,6 +384,23 @@ float march(vec2 b, int L, float hTop, float hBot, int n) {
   return L == 1 ? -9.0 : hBot;
 }
 vec3 colorAt(vec2 q, vec2 gx, vec2 gy) { vec4 t = textureGrad(uColor, q, gx, gy); return mix(uBg, t.rgb, t.a); }
+// 元画像の目の上下だけを縮める。傾いた顔でも両目を結ぶ向きに沿わせる。
+vec2 blinkUV(vec2 q) {
+  if (uBlink <= 0.0) return q;
+  vec2 left = (q - uEyes.xy) * uTexSize, right = (q - uEyes.zw) * uTexSize;
+  vec2 axis = left - right;
+  float span = max(length(axis), 1.0);
+  axis /= span;
+  vec2 normal = vec2(-axis.y, axis.x);
+  vec2 delta = dot(left,left) < dot(right,right) ? left : right;
+  float x = abs(dot(delta,axis)) / span, y = dot(delta,normal) / span;
+  float outer = uEyeHeight * 1.65;
+  if (x >= 0.45 || abs(y) >= outer) return q;
+  float inner = uEyeHeight * (1.0 - 0.88 * uBlink * (1.0 - smoothstep(0.19,0.45,x)));
+  float dy = abs(y) < inner ? abs(y) * (uEyeHeight / inner - 1.0)
+                            : (outer - abs(y)) * (uEyeHeight - inner) / (outer - inner);
+  return q + normal * (sign(y) * dy * span) / uTexSize;
+}
 // 段差のすき間（光線が段差の壁に当たった所）：引き伸ばされた色の代わりに、背景側の縁の色をぼかしながら、
 // 手前の物に近いほど暗くして影に見せる（切り抜いていない画像だけ）
 vec3 wallShade(vec2 uv, float hHit, int L, vec3 c) {
@@ -414,7 +437,7 @@ void main() {
     float h = uDMin; vec2 uv = b;
     if (uSteps > 0) { h = march(b, 0, uDMax, uDMin, uSteps); uv = P(b, h); }
     if (uMode == 1) c = vec3(Dl(uv, 0));
-    else { c = colorAt(Wl(uv, 0), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
+    else { c = colorAt(blinkUV(Wl(uv, 0)), gx, gy); if (uSteps > 0) c = wallShade(uv, h, 0, c); }
   } else {
     // 人物の層
     float hF; vec2 uvF = b;
@@ -426,7 +449,7 @@ void main() {
     vec3 person = vec3(0.0);
     if (hF > -0.5) {
       vec2 qF = Wl(uvF, 1);
-      person = uMode == 1 ? vec3(hF) : colorAt(qF, gx, gy);
+      person = uMode == 1 ? vec3(hF) : colorAt(blinkUV(qF), gx, gy);
       alpha = 1.0;
       if (uEdgeWidth > 0.0 && uMode != 1) {
         float inward = textureLod(uEdge, qF, 0.0).r * 255.0 / 3.0 - 0.5;
@@ -871,16 +894,17 @@ function gazeDirection(z, relative) {
   if (rigEdit || z <= 1.02) return [0, 0];
   const src = relative && heldLook ? heldLook : look;
   const origin = relative ? gazeOrigin : {x:0,y:0};
-  const gain = smoothstep(1.02, 1.6, z) * S.pan * (S.panInv ? -1 : 1) * (lookSrc === 'マウス' ? -1 : 1);
+  const gain = smoothstep(1.02, 1.6, z) * (S.panInv ? -1 : 1) * (lookSrc === 'マウス' ? -1 : 1);
   return [clamp((src.x-origin.x)/S.range,-1,1)*gain, -clamp((src.y-origin.y)/S.range,-1,1)*gain];
 }
 function gazeSkew(z) {
   const [x,y] = gazeDirection(z,false);
-  return [0.15*clamp(x,-1,1),0.15*clamp(y,-1,1)];
+  const gain = 0.15 * S.perspective;
+  return [gain*x,gain*y];
 }
 function panOffset(z) {
   const s = scaleAt(z), [x,y] = gazeDirection(z,true);
-  return [x*Math.max(0,1-SW/(s*img.w)),y*Math.max(0,1-SH/(s*img.h))];
+  return [S.pan*x*Math.max(0,1-SW/(s*img.w)),S.pan*y*Math.max(0,1-SH/(s*img.h))];
 }
 function effCenter(z = view.zoom) { const p = panOffset(z); return clampCenter(view.ax + p[0], view.ay + p[1], z); }
 function screenToUV(x, y, c, z) {
@@ -1075,7 +1099,8 @@ function draw(dt) {
   const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
-  const key = [c[0], c[1], ...skew, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
+  const blink = warpOn && rig?.parts.head && rig.eyes && S.gestures ? gesture.blink : 0;
+  const key = [c[0], c[1], ...skew, blink, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -1083,6 +1108,11 @@ function draw(dt) {
   gl.viewport(0, 0, canvas.width, canvas.height);
   const u = mainProg.u;
   gl.useProgram(mainProg.p);
+  gl.uniform1f(u.uBlink, blink);
+  if (blink) {
+    gl.uniform4fv(u.uEyes, rig.eyes);
+    gl.uniform1f(u.uEyeHeight, imgKey === 'sample-char' ? 0.36 : 0.13);
+  }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img.tex); gl.uniform1i(u.uColor, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.tex : depth ? depth.tex : flatDepth); gl.uniform1i(u.uDepth, 1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, warpOn ? warpTex : flatDepth); gl.uniform1i(u.uWarp, 2);
@@ -1403,6 +1433,9 @@ function segDist(x, y, A, B) {
   return Math.hypot(x - A[0] - vx * t, y - A[1] - vy * t);
 }
 const RKEY = 'nozoki.rig.';
+function validEyes(eyes) {
+  return Array.isArray(eyes) && eyes.length === 4 && eyes.every(v => Number.isFinite(v) && v >= 0 && v <= 1);
+}
 function validRig(r) { return !!(r && r.j && r.parts && JN.every((n) => Array.isArray(r.j[n]) && r.j[n].length >= 2 && Number.isFinite(r.j[n][0]) && Number.isFinite(r.j[n][1]))); }
 // 骨格を外したときは 'none' を残す（サンプルの既定の骨格に戻らないように）
 function saveRig() { if (imgKey) try { localStorage.setItem(RKEY + imgKey, rig ? JSON.stringify(rig) : 'none'); } catch {} }
@@ -1411,7 +1444,12 @@ function loadRig(key) {
   let s = null; try { s = localStorage.getItem(RKEY + key); } catch {}
   if (s == null) return undefined;
   if (s === 'none') return null;
-  try { const r = JSON.parse(s); return validRig(r) ? r : undefined; } catch { return undefined; }
+  try {
+    const r = JSON.parse(s);
+    if (!validRig(r)) return undefined;
+    if (!validEyes(r.eyes)) r.eyes = null;
+    return r;
+  } catch { return undefined; }
 }
 function imageKey(src, w, h) {
   const d = drawToCanvas(src, 8, 8).getContext('2d').getImageData(0, 0, 8, 8).data;
@@ -1419,6 +1457,7 @@ function imageKey(src, w, h) {
   return `${w}x${h}:${s}`;
 }
 function resetPhys() {
+  resetGestures();
   phys.th.fill(0); phys.om.fill(0); phys.al.fill(0); phys.last.fill(0); phys.breath = phys.lastBreath = 0;
   phys.lastLook = null; phys.lv = [0, 0]; phys.roll0 = null; phys.roll = 0; phys.active = false;
   phys.bob = phys.bobV = phys.bobA = phys.hy = phys.hyV = phys.lastBob = phys.lastHy = 0;
@@ -1472,7 +1511,9 @@ async function loadCanvasMask(prefix, key, L) {
 // 画像を開いたときに、その画像の骨格・揺れる範囲・切り抜きを読む（保存がなければ既定のもの）
 async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
   imgKey = key; mask = null; maskUndo = []; dropCut();
-  const r = loadRig(key); setRig(r === undefined ? defRig : r);
+  const r = loadRig(key), selected = r === undefined ? defRig : r;
+  if (key === 'sample-char' && selected) selected.eyes = [826/1800, 600/2400, 974/1800, 600/2400];
+  setRig(selected);
   let m = await loadCanvasMask(MKEY, key, 512), c = await loadCanvasMask(CKEY, key, 1024);
   if (imgKey !== key) return;
   if (m === undefined) m = defMask ? defMask() : null;
@@ -2048,6 +2089,23 @@ function stepComp(c, h, ts, Fx, Fy, bodyBob) {
   }
 }
 // 揺れの計算（ばねと減衰）。入力：傾けた速さ・本体の加速・画面の回転・見る人の位置・呼吸
+// しぐさの間隔は動作の切れ目でだけ抽選する。首は既存の関節ばねを通す。
+const gesture = { t: 0, turnAt: 0, target: 0, blinkAt: 0, blink: 0 };
+function resetGestures() {
+  gesture.t = gesture.target = gesture.blink = 0;
+  gesture.turnAt = 1 + Math.random() * 2;
+  gesture.blinkAt = 1.5 + Math.random() * 3;
+}
+function stepGestures(dt) {
+  gesture.t += dt;
+  if (gesture.t >= gesture.turnAt) {
+    gesture.turnAt = gesture.t + 2 + Math.random() * 4;
+    gesture.target = (Math.random() - 0.5) * 0.085;
+  }
+  const age = gesture.t - gesture.blinkAt;
+  gesture.blink = age >= 0 && age < 0.24 ? (age < 0.08 ? smoothstep(0,0.08,age) : 1 - smoothstep(0.08,0.24,age)) : 0;
+  if (age >= 0.24) gesture.blinkAt = gesture.t + 2.5 + Math.random() * 4.5;
+}
 function stepRig(dt) {
   const W = rigW;
   if (!W || !img || rigEdit || !S.rigOn) { if (phys.active) { phys.active = false; dirty = true; } return; }
@@ -2074,6 +2132,8 @@ function stepRig(dt) {
   }
   const gaze = -look.x * Math.PI / 180 * 0.25;   // 見る人の方へ少し首をかしげる
   const idle = S.idle ? amp : 0;
+  const gesturesOn = S.gestures && rig?.parts.head;
+  if (gesturesOn) stepGestures(dt);
   // 縦揺れの入力：前後に傾けた速さと上下の加速。横に振ったときも少し沈んで弾む
   const bodyBob = !!(rig && rig.parts.body && S.bounce > 0), Fb = (Fy + 0.35 * Math.abs(Fx)) * S.bounce;
   const n = Math.min(12, Math.max(1, Math.ceil(dt * 120))), h = dt / n;
@@ -2096,7 +2156,7 @@ function stepRig(dt) {
       if (B.parent >= 0) tq -= phys.al[B.parent] * 0.35;   // 親が急に動くと遅れてしなる
       tq *= Math.min(1, sf);   // 固い関節は、速く揺すっても動きにくい
       let tgt = p.g * phys.roll * amp + idle * p.idle[0] * Math.sin(2 * Math.PI * ts / p.idle[1] + p.idle[2] + b * 0.9);
-      if (B.ph === 'head') tgt += gaze * amp;
+      if (B.ph === 'head') tgt += (gaze + (gesturesOn ? gesture.target : 0)) * amp;
       // 柔らかさ sf：戻る強さを 1/sf にして、ゆっくり大きく揺れる（減衰は揺れの収まり方が変わらないよう √sf で割る）
       const al = p.k / sf * (tgt * Math.min(sf, 2) - phys.th[b]) - p.c / Math.sqrt(sf) * phys.om[b] + tq;
       phys.al[b] = al; phys.om[b] += al * h; phys.th[b] += phys.om[b] * h;
@@ -2198,7 +2258,12 @@ function rigFromLandmarks(lm) {
   for (const n of JN) J[n] = [clamp(J[n][0] / asp, -0.3, 1.3), clamp(J[n][1], -0.3, 1.3)];
   const arms = (ok(lm.elbL) && ok(lm.wriL)) || (ok(lm.elbR) && ok(lm.wriR));
   const legs = hipsOk && (ok(lm.kneeL) || ok(lm.kneeR));
-  return { v: 1, j: J, parts: { head: true, body: true, arms, legs }, src: '自動' };
+  const r = { v: 1, j: J, parts: { head: true, body: true, arms, legs }, src: '自動' };
+  if ([lm.eyeL,lm.eyeR].every(p => ok(p,0.65) && p.slice(0,2).every(v => v >= 0 && v <= 1))) {
+    const span = dist2(I(lm.eyeL), I(lm.eyeR));
+    if (span * img.srcH >= 6 && span < sw) r.eyes = [...lm.eyeL.slice(0,2), ...lm.eyeR.slice(0,2)];
+  }
+  return r;
 }
 let poser = null;
 async function getPoser() {
@@ -2241,7 +2306,7 @@ async function importRigFile(file) {
     let j = JSON.parse(await file.text());
     if (Array.isArray(j)) j = j[0];
     let r = null;
-    if (validRig(j)) r = { v: 1, j: j.j, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
+    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
     else if (j && Array.isArray(j.people) && j.people[0]?.pose_keypoints_2d) {
       const k = j.people[0].pose_keypoints_2d, cw = j.canvas_width || img.srcW, ch = j.canvas_height || img.srcH;
       const px = k.some((v, i) => i % 3 !== 2 && v > 1.5);
