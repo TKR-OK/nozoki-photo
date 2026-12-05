@@ -109,7 +109,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.5</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.6</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -165,6 +165,7 @@
   <div class="row" id="boneTools">
     <button class="btn" id="btnRigAuto">自動で推定</button>
     <button class="btn" id="btnRigTpl">ひな形</button>
+    <button class="btn" id="btnPins" aria-pressed="false" hidden>ピン留め</button>
     <label class="btn">骨格JSON<input type="file" id="fileRig" accept=".json,application/json" class="vh"></label>
     <span class="grp" id="rigParts">使う部位
       <button class="btn" data-part="head">頭</button><button class="btn" data-part="body">胴</button><button class="btn" data-part="arms">腕</button><button class="btn" data-part="legs">脚</button>
@@ -244,6 +245,9 @@
     <input id="headYaw" type="range" data-k="headYaw" min="0" max="15" step="1" data-fmt="°"></div>
   <div class="field"><div class="lab"><label for="headPitch">頭を上下に向ける角度</label><output></output></div>
     <input id="headPitch" type="range" data-k="headPitch" min="0" max="12" step="1" data-fmt="°"></div>
+  <div class="field"><div class="lab"><label for="eyeTravel">視線の移動量</label><output></output></div>
+    <input id="eyeTravel" type="range" data-k="eyeTravel" min="0" max="15" step="1" data-fmt="%"></div>
+  <label class="chk"><input type="checkbox" data-k="puppetDrag">切り抜いた人物をドラッグして揺らす</label>
   <div class="field"><div class="lab"><label for="breathRate">息づかいの頻度</label><output></output></div><input id="breathRate" type="range" data-k="breathRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="breathGain">息づかいの大きさ</label><output></output></div><input id="breathGain" type="range" data-k="breathGain" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
@@ -283,7 +287,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.5';
+const VERSION = '0.9.6';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -305,6 +309,7 @@ const DEFAULTS = {
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
   breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true, headYaw: 10, headPitch: 7,
+  eyeTravel: 8, puppetDrag: true,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
@@ -372,6 +377,7 @@ void main() {
 
 const SAMPLE_EYES = { centers: [826,974], y: 600, width: 120, height: 132, top: 64, imageW: 1800, imageH: 2400 };
 let sampleLidTex = null;
+const sampleHead = {};
 const PHOTO_EYE_PATCH = { width: 96, height: 96, margin: 0.12, halfHeight: 0.64 };
 
 // 深度つき画像をピクセルごとに光線で調べて描く（拡大しても細部が崩れない2.5D描画）
@@ -384,6 +390,7 @@ uniform bool uSampleLids;
 uniform bool uPhotoLids;
 uniform vec4 uPhotoEyeA, uPhotoEyeB;
 uniform float uPhotoEyeAspect;
+uniform vec2 uEyeTravel;
 uniform vec4 uMouthAxis;
 uniform float uMouthOpen;
 uniform vec4 uHeadBox;
@@ -446,7 +453,7 @@ float march(vec2 b, int L, float hTop, float hBot, int n) {
 }
 vec3 colorAt(vec2 q, vec2 gx, vec2 gy) { vec4 t = textureGrad(uColor, q, gx, gy); return mix(uBg, t.rgb, t.a); }
 // 上下の輪郭を閉じる線に寄せて、元画像の目の上に肌を重ねる。
-vec4 photoLid(vec2 q, vec4 eye, float tile) {
+vec4 photoLid(vec2 q, vec4 eye, float tile, vec2 gx, vec2 gy, inout vec3 base) {
   vec2 d = q*vec2(uPhotoEyeAspect,1.0)-eye.xy;
   vec2 axis = eye.zw;
   float len2 = dot(axis,axis);
@@ -460,6 +467,21 @@ vec4 photoLid(vec2 q, vec4 eye, float tile) {
   if (any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return vec4(0.0);
   float tx = (tile*width+0.5+uv.x*(width-1.0))/(2.0*width);
   vec2 edge = (textureLod(uLidSkin,vec2(tx,0.5/(height+1.0)),0.0).rg*2.0-1.0)*halfH;
+  // 目の輪郭を固定し、開口部の内側だけを動かす。目尻やまつ毛を引き込まない。
+  float gap = edge.y-edge.x;
+  if (gap > 0.025 && p.x>0.0 && p.x<1.0 && p.y>edge.x && p.y<edge.y && uBlink<1.0 && any(notEqual(uEyeTravel,vec2(0.0)))) {
+    vec2 normal = vec2(-axis.y,axis.x);
+    vec2 travel = vec2(dot(uEyeTravel,axis),dot(uEyeTravel,normal))/sqrt(len2);
+    float v = (p.y-edge.x)/gap;
+    float rim = smoothstep(0.0,0.22,min(v,1.0-v))*smoothstep(0.0,0.24,min(p.x,1.0-p.x));
+    float x = clamp(p.x-travel.x*rim,0.0,1.0);
+    float sx = (tile*width+0.5+(x+margin)/(1.0+2.0*margin)*(width-1.0))/(2.0*width);
+    vec2 srcEdge = (textureLod(uLidSkin,vec2(sx,0.5/(height+1.0)),0.0).rg*2.0-1.0)*halfH;
+    float y = mix(srcEdge.x,srcEdge.y,clamp(v-travel.y*rim,0.0,1.0));
+    vec2 source = (eye.xy+axis*x+normal*y)/vec2(uPhotoEyeAspect,1.0);
+    base = mix(base,colorAt(source,gx,gy),1.0-smoothstep(0.85,1.0,uBlink));
+  }
+  if (uBlink<=0.0) return vec4(0.0);
   vec4 skin = textureLod(uLidSkin,vec2(tx,(1.5+uv.y*(height-1.0))/(height+1.0)),0.0);
   float seam = mix(edge.x,edge.y,0.70);
   float top = mix(edge.x-0.048,seam,uBlink);
@@ -474,7 +496,8 @@ vec4 photoLid(vec2 q, vec4 eye, float tile) {
 vec3 blinkColor(vec2 q, vec2 gx, vec2 gy) {
   vec3 base = colorAt(q,gx,gy);
   if (uPhotoLids) {
-    vec4 a = photoLid(q,uPhotoEyeA,0.0), b = photoLid(q,uPhotoEyeB,1.0);
+    vec4 a = photoLid(q,uPhotoEyeA,0.0,gx,gy,base);
+    vec4 b = photoLid(q,uPhotoEyeB,1.0,gx,gy,base);
     return mix(mix(base,a.rgb,a.a),b.rgb,b.a);
   }
   if (!uSampleLids) return base;
@@ -487,6 +510,12 @@ vec3 blinkColor(vec2 q, vec2 gx, vec2 gy) {
   if (any(lessThan(tile,vec2(0.0))) || any(greaterThanEqual(tile,tileSize))) return base;
   vec2 atlas = (tile + vec2(left ? 0.0 : tileSize.x,0.0)) / (tileSize*vec2(2.0,1.0));
   vec4 skin = textureLod(uLidSkin,atlas,0.0);
+  float eyeArea = 1.0-smoothstep(0.72,1.0,length(p/vec2(40.0,52.0)));
+  if (eyeArea>0.0 && blink<1.0 && any(notEqual(uEyeTravel,vec2(0.0)))) {
+    vec2 delta = uEyeTravel*vec2(80.0,72.0)*eyeArea/vec2(1800.0,2400.0);
+    base = mix(base,colorAt(q-delta,gx,gy),skin.a*(1.0-smoothstep(0.85,1.0,blink)));
+  }
+  if (blink<=0.0) return base;
   float side = abs(p.x)/45.0;
   float arc = sqrt(max(0.0,1.0-side*side));
   float seam = 8.0*arc;
@@ -594,6 +623,14 @@ void main() {
       int nF = int(ceil(float(uSteps) * (uDMax - uFMin) / max(uDMax - uDMin, 1e-4))) + 2;
       hF = march(b, 1, uDMax, uFMin, nF); uvF = P(b, hF);
     } else hF = Dl(b, 1);
+    // 指が触れた1画素だけに元画像上の位置を返す。人物以外は黒。
+    if (uMode == 2) {
+      vec2 q = Wl(uvF,1);
+      vec2 code = floor(clamp(q,0.0,1.0)*4094.0+0.5)+1.0;
+      bool inside = all(greaterThanEqual(b,vec2(0.0))) && all(lessThanEqual(b,vec2(1.0)));
+      outColor = vec4(inside && hF > -0.5 ? vec3(floor(code/16.0),mod(code.x,16.0)*16.0+mod(code.y,16.0))/255.0 : vec3(0.0),1.0);
+      return;
+    }
     float alpha = 0.0;
     vec3 person = vec3(0.0);
     if (hF > -0.5) {
@@ -1017,6 +1054,16 @@ function makeCharSample() {
   both((x) => { x.arc(1050, 410, 26, 0, 7); }, '#e23d74', gv(0.92), 5);
   c.fillStyle = '#ffffff'; for (const [x, y] of [[985, 380], [1000, 440], [1020, 400], [1080, 400], [1100, 440], [1115, 380], [990, 412], [1110, 412]]) { c.beginPath(); c.arc(x, y, 5, 0, 7); c.fill(); }
   if (lidSkin) sampleLidTex = makeSampleLidTexture(lidSkin,eyes,sampleEyePixels(c));
+  if (!sampleHead.headTex) {
+    // サンプルの顔は既知の楕円。写真と同じ奥行き形式にして目と頭を一緒に回す。
+    const grid = new Uint8Array(HEAD_GRID*HEAD_GRID);
+    for (let j=0;j<HEAD_GRID;j++) for (let i=0;i<HEAD_GRID;i++) {
+      const x=2*(i+0.5)/HEAD_GRID-1, y=2*(j+0.5)/HEAD_GRID-1;
+      const z=0.42*Math.sqrt(Math.max(0,1-x*x-y*y));
+      grid[j*HEAD_GRID+i]=Math.round(255*(z+0.40)/1.12);
+    }
+    installHeadMap(sampleHead,{box:[680/W,320/H,440/W,470/H],grid:btoa(String.fromCharCode(...grid))});
+  }
   return { colC, depC };
 }
 // 人物サンプルの揺れる範囲：横髪とスカートは「髪・布」、リボンは「やわらか」
@@ -1202,6 +1249,7 @@ function gravityRoll() {
 }
 // 今の持ち方を基準にする（基準 = 画面の正面方向を地球座標で記録）
 function recenter() {
+  headLook.x = headLook.y = 0;
   if (motion.R) motion.w = [motion.R[2], motion.R[5], motion.R[8]];
   gazeOrigin = { x:0, y:0 };
   if (heldLook) heldLook = {x:0,y:0};
@@ -1290,14 +1338,16 @@ function draw(dt) {
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
   const photo = photoEyeScene?.src === img.src ? photoEyeScene : null;
-  const sample = imgKey === 'sample-char' && warpOn && rig?.parts.head && S.gestures;
-  const blink = sample ? gesture.blink : photo?.texture && S.gestures && !rigEdit ? photo.blink : 0;
+  const sample = imgKey === 'sample-char' && !rigEdit;
+  const blink = sample && warpOn && rig?.parts.head && S.gestures ? gesture.blink : photo?.texture && S.gestures && !rigEdit ? photo.blink : 0;
   const mouth = photo?.mouthTex ? (rigEdit ? editMode === 'mouth' && previewMouth ? 1 : 0 : S.mouthMotion ? photo.mouthOpen : 0) : 0;
-  const headTurn = photo?.headTex && !rigEdit;
-  const yaw = headTurn ? clamp(look.x/S.range,-1,1)*S.headYaw*Math.PI/180 : 0;
+  const head = !rigEdit && (sample ? sampleHead : photo);
+  const yaw = head?.headTex ? headLook.x*S.headYaw*Math.PI/180 : 0;
   // 背面を上に向けると見上げる。マウスでは画面の上側が見上げる向き。
-  const pitch = headTurn ? clamp(look.y/S.range,-1,1)*S.headPitch*Math.PI/180*(lookSrc === 'マウス' ? -1 : 1) : 0;
-  const key = [c[0], c[1], ...skew, blink, mouth, yaw, pitch, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
+  const pitch = head?.headTex ? headLook.y*S.headPitch*Math.PI/180 : 0;
+  const travel = !rigEdit && (sample || photo?.texture) ? S.eyeTravel/100 : 0;
+  const eyeX = travel*clamp(look.x/S.range,-1,1), eyeY = travel*verticalLook();
+  const key = [c[0], c[1], ...skew, blink, mouth, yaw, pitch, eyeX, eyeY, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -1308,9 +1358,11 @@ function draw(dt) {
   gl.uniform1f(u.uBlink, blink);
   gl.uniform1f(u.uMouthOpen,mouth);
   gl.uniform4f(u.uHeadTurn,Math.sin(yaw),Math.cos(yaw),Math.sin(pitch),Math.cos(pitch));
-  if (yaw || pitch) gl.uniform4fv(u.uHeadBox,photo.head.box);
-  const photoBlink = photo && blink > 0;
-  gl.uniform1i(u.uSampleLids,sample && sampleLidTex && blink > 0 ? 1 : 0);
+  if (yaw || pitch) gl.uniform4fv(u.uHeadBox,head.head.box);
+  gl.uniform2f(u.uEyeTravel,eyeX,eyeY);
+  const eyeActive = blink>0 || eyeX!==0 || eyeY!==0;
+  const photoBlink = photo?.texture && eyeActive;
+  gl.uniform1i(u.uSampleLids,sample && sampleLidTex && eyeActive ? 1 : 0);
   gl.uniform1i(u.uPhotoLids,photoBlink ? 1 : 0);
   if (photoBlink) {
     gl.uniform4fv(u.uPhotoEyeA,photo.basis[0]);
@@ -1325,7 +1377,7 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.edge : flatDepth); gl.uniform1i(u.uEdge, 4);
   gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, photoBlink ? photo.texture : sample && sampleLidTex ? sampleLidTex : flatDepth); gl.uniform1i(u.uLidSkin, 5);
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, mouth ? photo.mouthTex : flatDepth); gl.uniform1i(u.uLipCurve, 6);
-  gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, yaw || pitch ? photo.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
+  gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, yaw || pitch ? head.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
   gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
@@ -1350,12 +1402,20 @@ function stepAnim(now) {
 }
 
 let lastT = performance.now(), draws = 0, fps = 0, fpsT = lastT, hudT = 0, cleared = false;
+const headLook = {x:0,y:0};
+function verticalLook() { return clamp(look.y/S.range,-1,1)*(lookSrc === 'マウス' ? -1 : 1); }
+function followEyes(dt) {
+  const gain = 1-Math.exp(-dt/0.19);
+  headLook.x += (clamp(look.x/S.range,-1,1)-headLook.x)*gain;
+  headLook.y += (verticalLook()-headLook.y)*gain;
+}
 const stats = { est: null };
 function frame(now) {
   const dt = clamp((now - lastT) / 1000, 0.001, 0.1); lastT = now;
   const [rx, ry] = rawLook();
   look.x = fX.filter(rx, dt); look.y = fY.filter(ry, dt);
   if (rigEdit) { look.x = 0; look.y = 0; }   // 骨格の編集中は傾きを止める
+  followEyes(dt);
   autoCenter(dt); stepAnim(now);
   stepRig(dt);
   stepPhotoBlink(dt);
@@ -1387,6 +1447,22 @@ function hudText() {
 // ======================================================================
 const ptrs = new Map();
 let g = null, lastTap = { t: 0, x: 0, y: 0 }, tapTimer = 0;
+function pickPerson(x,y) {
+  if (!S.puppetDrag || !S.rigOn || !layersOn() || !rigW || mode!==0) return null;
+  const px=clamp(Math.floor(x*canvas.width/SW),0,canvas.width-1);
+  const py=clamp(canvas.height-1-Math.floor(y*canvas.height/SH),0,canvas.height-1);
+  draw(0);
+  gl.useProgram(mainProg.p); gl.bindVertexArray(vao);
+  gl.enable(gl.SCISSOR_TEST); gl.scissor(px,py,1,1);
+  const dithering=gl.isEnabled(gl.DITHER);
+  gl.disable(gl.DITHER); gl.uniform1i(mainProg.u.uMode,2); gl.drawArrays(gl.TRIANGLES,0,3);
+  const v=new Uint8Array(4);
+  gl.readPixels(px,py,1,1,gl.RGBA,gl.UNSIGNED_BYTE,v);
+  if (dithering) gl.enable(gl.DITHER);
+  gl.disable(gl.SCISSOR_TEST); dirty=true; draw(0);
+  if (!v[0] && !v[1] && !v[2]) return null;
+  return [(16*v[0]+(v[2]>>4)-1)/4094,(16*v[1]+(v[2]&15)-1)/4094];
+}
 canvas.addEventListener('pointerdown', (e) => {
   if (!img) return;
   try { canvas.setPointerCapture(e.pointerId); } catch {}
@@ -1403,6 +1479,10 @@ canvas.addEventListener('pointerdown', (e) => {
     if ((editMode === 'paint' || editMode === 'cut') && !dragImage) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
     if (n) {
+      if (pinEditing && !dragImage) {
+        g = {type:'pin',name:n,sx:e.clientX,sy:e.clientY};
+        return;
+      }
       const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true };
       selBone = boneOfJoint(n); updateRigBar(); return;
     }
@@ -1410,7 +1490,10 @@ canvas.addEventListener('pointerdown', (e) => {
   if (ptrs.size === 2 && g?.type === 'paint') endPaint(true);   // 2本目の指：塗り始めたばかりなら取り消して、拡大・移動にする
   if (ptrs.size === 2 && g?.type === 'joint') saveRig();
   if (ptrs.size === 2 && g?.type === 'eye') commitEyePoint();
-  if (ptrs.size === 1) g = { type: 'pan', x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false };
+  if (ptrs.size === 1) {
+    const grab = !rigEdit && pickPerson(e.clientX,e.clientY);
+    g = { type: grab ? 'grab' : 'pan', grab, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false };
+  }
   else if (ptrs.size === 2) startPinch();
 });
 function startPinch() {
@@ -1433,6 +1516,16 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (g?.type === 'joint' && ptrs.size === 1 && rig) {
     const uv = screenToUV(e.clientX + g.ox, e.clientY + g.oy, effCenter(), view.zoom);
     rig.j[g.name] = [clamp(uv[0], -0.8, 1.8), clamp(uv[1], -0.8, 1.8)];
+  } else if (g?.type === 'grab' && ptrs.size === 1) {
+    if (!g.moved && Math.hypot(e.clientX-g.sx,e.clientY-g.sy)>5) {
+      g.moved=true; startPull(g.grab);
+    }
+    if (g.moved && pull) {
+      const a=screenToUV(g.sx,g.sy,effCenter(),view.zoom), b=screenToUV(e.clientX,e.clientY,effCenter(),view.zoom);
+      let dx=(b[0]-a[0])*rigW.asp, dy=b[1]-a[1];
+      const limit=Math.max(1,Math.hypot(dx,dy)/(pull.radius*0.55));
+      pull.tx=dx/limit; pull.ty=dy/limit;
+    }
   } else if (g?.type === 'pan' && ptrs.size === 1) {
     if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 8) g.moved = true;
     if (g.moved) {
@@ -1458,7 +1551,12 @@ function pointerEnd(e) {
   if (g?.type === 'joint') saveRig();
   if (g?.type === 'eye') commitEyePoint();
   if (g?.type === 'paint') endPaint(false);
-  if (e.type === 'pointerup' && g?.type === 'pan' && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
+  if (e.type === 'pointerup' && g?.type === 'pin' && rig && Math.hypot(e.clientX-g.sx,e.clientY-g.sy)<12) {
+    const pins = new Set(rig.pins || []);
+    if (pins.has(g.name)) pins.delete(g.name); else pins.add(g.name);
+    rig.pins=[...pins]; saveRig(); updateRigBar();
+  }
+  if (e.type === 'pointerup' && (g?.type === 'pan' || g?.type === 'grab') && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
   if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: 0, moved: true }; }
   else if (ptrs.size === 0) g = null;
 }
@@ -1640,7 +1738,12 @@ const boneOfJoint = (n) => (BONES.find((B) => B.a === n) || BONES.find((B) => B.
 const mirrorJoint = (n) => (/A$/.test(n) ? n.slice(0, -1) + 'B' : /B$/.test(n) ? n.slice(0, -1) + 'A' : null);
 const softLabel = (v) => (v < 0.05 ? '固定' : v.toFixed(1));
 // 骨格を置き直しても、決めた柔らかさは引き継ぐ
-function keepSoft(r) { if (r && !r.soft && rig?.soft) r.soft = { ...rig.soft }; return r; }
+function keepSoft(r) {
+  if (r && !r.soft && rig?.soft) r.soft = { ...rig.soft };
+  if (r && !r.pins && rig?.pins) r.pins = [...rig.pins];
+  return r;
+}
+let pinEditing = false, pull = null;
 let selBone = 'neck';
 let rig = null, rigW = null, rigEdit = false, editMode = 'bone', imgKey = '', warpTex = null, warpSize = '';
 const phys = { th: new Float64Array(NB), om: new Float64Array(NB), al: new Float64Array(NB), last: new Float64Array(NB), t: 0, breathPhase: 0, breath: 0, lastBreath: 0,
@@ -1667,6 +1770,7 @@ function loadRig(key) {
   try {
     const r = JSON.parse(s);
     if (!validRig(r)) return undefined;
+    r.pins = JN.filter(n=>Array.isArray(r.pins) && r.pins.includes(n));
     if (!validEyes(r.eyes)) r.eyes = null;
     return r;
   } catch { return undefined; }
@@ -1677,6 +1781,7 @@ function imageKey(src, w, h) {
   return `${w}x${h}:${s}`;
 }
 function resetPhys() {
+  pull = null;
   resetGestures();
   phys.th.fill(0); phys.om.fill(0); phys.al.fill(0); phys.last.fill(0); phys.breath = phys.lastBreath = 0;
   phys.lastLook = null; phys.lv = [0, 0]; phys.roll0 = null; phys.roll = 0; phys.active = false;
@@ -2163,7 +2268,7 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
 // 格子の各点が、どの骨にどれだけ付いて動くか（骨から離れるほど動かない）と、塗った範囲の揺れ方を先に計算しておく
 function buildWeights() {
   rigW = null;
-  if (!img || (!rig && !mask)) return;
+  if (!img || (!rig && !mask && !cut)) return;
   const asp = img.srcW / img.srcH;
   const GW = asp >= 1 ? 128 : Math.max(16, Math.round(128 * asp)), GH = asp >= 1 ? Math.max(16, Math.round(128 / asp)) : 128;
   const N = GW * GH, K = 4;
@@ -2185,7 +2290,7 @@ function buildWeights() {
     }
   }
   const comps = maskComps(GW, GH, asp);
-  if (!idx && !comps.length) return;
+  if (!idx && !comps.length && !cut) return;
   // 塗った範囲がどの骨についているか（骨が急に回ると、遅れて揺れる）
   if (idx) for (const c of comps) {
     const sum = new Float64Array(NB); let tot = 0;
@@ -2199,6 +2304,18 @@ function buildWeights() {
   for (const c of comps) { let s = 0; if (cg) for (const cell of c.core) s += cg[cell]; c.onFg = !cg || s / c.core.length > 0.5; }
   rigW = { GW, GH, N, idx, wt, asp, g: geo, comps, A: new Float64Array(NB * 6), fx: new Float32Array(N), fy: new Float32Array(N),
     bx: new Float32Array(N), by: new Float32Array(N), out: new Float32Array(N * 4) };
+  const pins = JN.filter(n=>rig?.pins?.includes(n));
+  if (pins.length) {
+    // ピンを囲む格子ごと固定して、補間しても関節の中心がずれないようにする。
+    const cell=Math.hypot(asp/GW,1/GH), radius=Math.max(cell*4,dist2(geo.P.neck,geo.P.pelvis)*0.46);
+    rigW.free = new Float32Array(N);
+    for (let i=0;i<N;i++) {
+      const x=(i%GW+0.5)*asp/GW, y=(Math.floor(i/GW)+0.5)/GH;
+      let distance=Infinity;
+      for (const n of pins) distance=Math.min(distance,Math.hypot(x-geo.P[n][0],y-geo.P[n][1]));
+      rigW.free[i]=smoothstep(cell,radius,distance);
+    }
+  }
   const k = `${GW}x${GH}`;
   if (!warpTex || warpSize !== k) {
     if (warpTex) gl.deleteTexture(warpTex);
@@ -2238,6 +2355,39 @@ function boneAffines(W) {
     const o = b * 6; A[o] = m00; A[o + 1] = m01; A[o + 2] = m10; A[o + 3] = m11; A[o + 4] = tx; A[o + 5] = ty;
   }
 }
+function startPull(uv) {
+  const W=rigW, x=uv[0]*W.asp, y=uv[1];
+  const gx=clamp(uv[0]*W.GW-0.5,0,W.GW-1), gy=clamp(uv[1]*W.GH-0.5,0,W.GH-1);
+  const atGrip = field => bilin(field,W.GW,W.GH,1,0,gx,gy);
+  const radius=W.g ? clamp(dist2(W.g.P.neck,W.g.P.pelvis)*0.95,0.06,0.32) : 0.23*Math.min(1,W.asp);
+  const weights=new Float32Array(W.N);
+  for (let i=0;i<W.N;i++) {
+    const dx=(i%W.GW+0.5)*W.asp/W.GW-x, dy=(Math.floor(i/W.GW)+0.5)/W.GH-y;
+    weights[i]=Math.exp(-(dx*dx+dy*dy)/(radius*radius));
+  }
+  // つかんだ位置を受け持つ骨に、支点から指までの腕の長さに応じたトルクを渡す。
+  const lever=[];
+  if (W.idx) {
+    const cell=clamp(Math.floor(uv[1]*W.GH),0,W.GH-1)*W.GW+clamp(Math.floor(uv[0]*W.GW),0,W.GW-1);
+    for (let k=0;k<4;k++) {
+      const b=W.idx[cell*4+k]; if (b<0) break;
+      const p=W.g.P[BONES[b].a];
+      lever.push({b,x:(x-p[0])/radius,y:(y-p[1])/radius,w:W.wt[cell*4+k]*(W.free?.[cell] ?? 1)});
+    }
+  }
+  pull={weights,lever,radius,atGrip,baseX:atGrip(W.fx),baseY:atGrip(W.fy),hold:1,x:0,y:0,vx:0,vy:0,tx:0,ty:0};
+}
+function stepPull(h) {
+  const p=pull;
+  if (!p) return;
+  const held=g?.type==='grab' && g.moved;
+  if (!held) p.hold*=Math.exp(-13*h);
+  const k=held ? 420 : 115, damping=held ? 32 : 9;
+  p.vx+=(k*((held?p.tx:0)-p.x)-damping*p.vx)*h;
+  p.vy+=(k*((held?p.ty:0)-p.y)-damping*p.vy)*h;
+  p.x+=p.vx*h; p.y+=p.vy*h;
+  if (!held && Math.hypot(p.x,p.y,p.vx,p.vy)<0.0001) pull=null;
+}
 // 骨・縦揺れ・塗った範囲の揺れから変形の格子を作ってGPUへ送る。
 // rg：人物（切り抜きがなければ全体）、ba：背景（切り抜きがあるとき、背景の上に塗った範囲だけ）
 function updateWarp() {
@@ -2266,13 +2416,23 @@ function updateWarp() {
     if (bg) anyB = true;
     for (let k = 0; k < ids.length; k++) { X[ids[k]] += ws[k] * c.x; Y[ids[k]] += ws[k] * c.y; }
   }
+  if (lay && (pull || W.free)) {
+    // 骨の回転でも手先は動くので、つかんだ点では指までの残りの変位だけを足す。
+    const dx=pull ? pull.x+pull.hold*(pull.baseX-pull.atGrip(fx)) : 0;
+    const dy=pull ? pull.y+pull.hold*(pull.baseY-pull.atGrip(fy)) : 0;
+    for (let i=0;i<W.N;i++) {
+      const free=W.free?.[i] ?? 1;
+      fx[i]=free*(fx[i]+(pull ? dx*pull.weights[i] : 0));
+      fy[i]=free*(fy[i]+(pull ? dy*pull.weights[i] : 0));
+    }
+  }
   // 逆向き：表示する点が元のどこから来たかを反復で求める
   const samp = (arr, x, y) => {
     const gx = clamp(x / asp * GW - 0.5, 0, GW - 1), gy = clamp(y * GH - 0.5, 0, GH - 1);
     const i0 = Math.floor(gx), j0 = Math.floor(gy), i1 = Math.min(i0 + 1, GW - 1), j1 = Math.min(j0 + 1, GH - 1), u = gx - i0, v = gy - j0;
     return (arr[j0 * GW + i0] * (1 - u) + arr[j0 * GW + i1] * u) * (1 - v) + (arr[j1 * GW + i0] * (1 - u) + arr[j1 * GW + i1] * u) * v;
   };
-  const iters = W.comps.length ? 4 : 2;
+  const iters = W.comps.length || pull ? 4 : 2;
   const invert = (ax, ay, ch) => {
     for (let j = 0, c = 0; j < GH; j++) {
       const qy = (j + 0.5) / GH;
@@ -2369,7 +2529,9 @@ function stepRig(dt) {
   // 縦揺れの入力：前後に傾けた速さと上下の加速。横に振ったときも少し沈んで弾む
   const bodyBob = !!(rig && rig.parts.body && S.bounce > 0), Fb = (Fy + 0.35 * Math.abs(Fx)) * S.bounce;
   const n = Math.min(12, Math.max(1, Math.ceil(dt * 120))), h = dt / n;
+  const hadPull=!!pull;
   for (let s = 0; s < n; s++) {
+    stepPull(h);
     const ts = phys.t - dt + h * (s + 1);
     if (bodyBob) {   // 体ごと上下に弾む。頭は少し遅れてついてくる
       const wb = 2 * Math.PI * 1.8, wh = 2 * Math.PI * 3.2, bm = 0.018 * Math.max(1, S.bounce), hm = 0.006 * Math.max(1, S.bounce);
@@ -2385,6 +2547,9 @@ function stepRig(dt) {
       if (!rig.parts[B.part] || sf < 0.05) { phys.th[b] = phys.om[b] = phys.al[b] = 0; continue; }
       const u = W.g.dir[b];
       let tq = (u[0] * Fy - u[1] * Fx) * p.f * amp;
+      if (pull) for (const lever of pull.lever) if (lever.b===b) {
+        tq+=55*lever.w*(lever.x*pull.y-lever.y*pull.x)/pull.radius;
+      }
       if (B.parent >= 0) tq -= phys.al[B.parent] * 0.35;   // 親が急に動くと遅れてしなる
       tq *= Math.min(1, sf);   // 固い関節は、速く揺すっても動きにくい
       let tgt = p.g * phys.roll * amp + idle * p.idle[0] * Math.sin(2 * Math.PI * ts / p.idle[1] + p.idle[2] + b * 0.9);
@@ -2404,7 +2569,7 @@ function stepRig(dt) {
   let change = Math.max(Math.abs(phys.breath - phys.lastBreath), Math.abs(phys.bob - phys.lastBob), Math.abs(phys.hy - phys.lastHy));
   for (let b = 0; b < NB; b++) change = Math.max(change, Math.abs(phys.th[b] - phys.last[b]));
   for (const c of W.comps) change = Math.max(change, Math.abs(c.x - c.lx), Math.abs(c.y - c.ly));
-  if (phys.active && change < 2e-5) return;
+  if (phys.active && !hadPull && change < 2e-5) return;
   phys.last.set(phys.th); phys.lastBreath = phys.breath; phys.lastBob = phys.bob; phys.lastHy = phys.hy;
   for (const c of W.comps) { c.lx = c.x; c.ly = c.y; }
   phys.active = true;
@@ -3013,6 +3178,10 @@ function drawSkeleton(alpha, handles) {
     }
     ovx.beginPath(); ovx.arc(x, y, sel ? 15 : n === 'head' ? 12 : 9, 0, Math.PI * 2);
     ovx.fillStyle = PART_COLOR[part]; ovx.fill(); ovx.lineWidth = 2.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.stroke();
+    if (rig.pins?.includes(n)) {
+      ovx.strokeStyle='#00e4bf'; ovx.lineWidth=3; ovx.strokeRect(x-12,y-12,24,24);
+      ovx.fillStyle='#12342e'; ovx.fillRect(x-3,y-3,6,6);
+    }
     const sv = softOf(n);
     if (SOFT_NAME[n] && (sv !== 1 || n === selBone)) {   // 標準でない柔らかさは数字で出す
       ovx.font = '600 12px system-ui, sans-serif'; ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.fillStyle = '#ffffff';
@@ -3024,6 +3193,10 @@ function drawSkeleton(alpha, handles) {
 function updateRigBar() {
   document.querySelectorAll('#rigParts [data-part]').forEach((b) => b.classList.toggle('on', !!rig?.parts[b.dataset.part]));
   $('#rigParts').hidden = !rig; $('#btnRigClear').hidden = !rig;
+  const pinsButton=$('#btnPins');
+  pinsButton.hidden=!rig; pinsButton.classList.toggle('on',pinEditing);
+  pinsButton.setAttribute('aria-pressed',String(pinEditing));
+  pinsButton.textContent='ピン留め（'+(rig?.pins?.length || 0)+'）';
   document.querySelectorAll('[data-emode]').forEach((b) => b.classList.toggle('on', b.dataset.emode === editMode));
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
   document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
@@ -3041,7 +3214,7 @@ function updateRigBar() {
   }
   $('#rigHint').textContent = editMode === 'mouth' ? '口角と、上下の唇の内側に点を合わせます。「口を開いて確認」で見え方を確かめられます。'
     : editMode === 'eyes' ? 'ピンチで目を拡大し、点をドラッグ。点がない場合は「選んだ点を置く」から画像をタップします。'
-    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig ? HINT.bone : HINT.bone0;
+    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '固定する関節を順にタップします。緑の枠がピン留め中です。もう一度タップすると外れます。' : rig ? HINT.bone : HINT.bone0;
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth; syncFine('cutThr');
 }
@@ -3056,6 +3229,7 @@ function editFit() {
 function fitEdit() { if (!rigEdit || !img) return; const f = editFit(); animateTo(f.z, f.ax, f.ay); }
 function openRigEdit() {
   if (!img) return;
+  pinEditing=false; pull=null;
   editPrev = { zoom: view.zoom, ax: view.ax, ay: view.ay };
   rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
   closePanel(); updateRigBar(); updateUI(); dirty = true;
@@ -3270,6 +3444,7 @@ $('#rigParts').addEventListener('click', (e) => {
   rig.parts[p] = !rig.parts[p]; saveRig(); updateRigBar();
 });
 $('#btnFit').addEventListener('click', fitEdit);
+$('#btnPins').addEventListener('click',()=>{ pinEditing=!pinEditing; updateRigBar(); });
 document.querySelectorAll('[data-emode]').forEach((b) => b.addEventListener('click', () => setEditMode(b.dataset.emode)));
 $('#brushMat').addEventListener('click', (e) => { const m = e.target.closest('[data-mat]')?.dataset.mat; if (m) { brush.mat = m; updateRigBar(); } });
 let brushPrevTimer = 0;
