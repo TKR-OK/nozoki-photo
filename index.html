@@ -110,7 +110,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.9</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.10</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -171,6 +171,7 @@
     <span class="grp" id="rigParts">使う部位
       <button class="btn" data-part="head">頭</button><button class="btn" data-part="body">胴</button><button class="btn" data-part="arms">腕</button><button class="btn" data-part="legs">脚</button>
     </span>
+    <label id="boneChoice">使う骨（画面の左右） <select id="boneSelect"></select> <input type="checkbox" id="boneEnabled">有効</label>
     <button class="btn" id="btnRigClear">骨格を外す</button>
   </div>
   <div class="row" id="softTools" hidden>
@@ -294,7 +295,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.9';
+const VERSION = '0.9.10';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -1608,7 +1609,7 @@ canvas.addEventListener('pointermove', (e) => {
     if (g.moved && pull) {
       const a=screenToUV(g.sx,g.sy,effCenter(),view.zoom), b=screenToUV(e.clientX,e.clientY,effCenter(),view.zoom);
       let dx=(b[0]-a[0])*rigW.asp, dy=b[1]-a[1];
-      const limit=Math.max(1,Math.hypot(dx,dy)/(pull.radius*0.55*S.pullReach));
+      const limit=Math.max(1,Math.hypot(dx,dy)/(pull.radius*0.9*S.pullReach));
       aimPull(dx/limit,dy/limit);
     }
   } else if (g?.type === 'pan' && ptrs.size === 1) {
@@ -1816,6 +1817,34 @@ const PH = {
   shin: { k: 80, c: 10, g: 0.03, f: 0.10, max: 0.04, idle: [0, 1, 0] },
 };
 const NB = BONES.length;
+const boneOn=(r,b)=>!!r?.parts[BONES[b].part] && !r.disabledBones?.includes(BONES[b].a);
+function linkOn(a,b) {
+  const i=BONES.findIndex(B=>B.a===a && B.b===b);
+  if(i>=0) return boneOn(rig,i);
+  if(b==='neck') return boneOn(rig,0);
+  const pair={shoA:[2,3],shoB:[4,5],hipA:[6,7],hipB:[8,9]}[b];
+  return pair?.some(i=>boneOn(rig,i));
+}
+const jointOn=n=>LINKS.some(([a,b])=>(a===n || b===n) && linkOn(a,b));
+const boneChoices={'画面左の腕全体':[2,3],'左上腕':[2],'左前腕':[3],'画面右の腕全体':[4,5],'右上腕':[4],'右前腕':[5],'画面左の脚全体':[6,7],'左もも':[6],'左すね':[7],'画面右の脚全体':[8,9],'右もも':[8],'右すね':[9]};
+for(const name of Object.keys(boneChoices)) $('#boneSelect').add(new Option(name,name));
+function syncBoneChoice(){
+  $('#boneChoice').hidden=!rig;
+  if(!rig)return;
+  const selected=boneChoices[$('#boneSelect').value], box=$('#boneEnabled'), enabled=selected.filter(i=>boneOn(rig,i)).length;
+  box.checked=enabled===selected.length;box.indeterminate=enabled>0 && !box.checked;
+}
+$('#boneSelect').onchange=syncBoneChoice;
+$('#boneEnabled').onchange=e=>{
+  if(!rig)return;
+  const selected=boneChoices[$('#boneSelect').value], disabled=new Set(rig.disabledBones || []);
+  const part=BONES[selected[0]].part;
+  if(e.target.checked && !rig.parts[part]){
+    BONES.filter(b=>b.part===part).forEach(b=>disabled.add(b.a));rig.parts[part]=true;
+  }
+  for(const i of selected){if(e.target.checked) disabled.delete(BONES[i].a);else disabled.add(BONES[i].a);}
+  rig.disabledBones=[...disabled];saveRig();updateRigBar();dirty=true;
+};
 // 関節ごとの柔らかさ（rig.soft[骨の回る点]、1が標準、0は動かさない、最大3）。左右は画面で見た向き
 const SOFT_NAME = { pelvis: '胴（腰）', neck: '首', shoA: '左の肩', elbA: '左のひじ', shoB: '右の肩', elbB: '右のひじ', hipA: '左脚の付け根', kneeA: '左のひざ', hipB: '右脚の付け根', kneeB: '右のひざ' };
 const softOf = (n) => { const v = rig?.soft?.[n]; return Number.isFinite(v) ? clamp(v, 0, 3) : 1; };
@@ -1824,6 +1853,7 @@ const mirrorJoint = (n) => (/A$/.test(n) ? n.slice(0, -1) + 'B' : /B$/.test(n) ?
 const softLabel = (v) => (v < 0.05 ? '固定' : v.toFixed(1));
 // 骨格を置き直しても、決めた柔らかさは引き継ぐ
 function keepSoft(r) {
+  if(r && !r.disabledBones && rig?.disabledBones) r.disabledBones=[...rig.disabledBones];
   if (r && !r.soft && rig?.soft) r.soft = { ...rig.soft };
   if (r && !r.pins && rig?.pins) r.pins = [...rig.pins];
   return r;
@@ -2049,7 +2079,7 @@ function autoCut(thr) {
   // 残す塊：骨格の点が乗っている塊。骨格がなければ一番大きい塊（と、その3割以上の大きさの塊）
   const keep = new Uint8Array(sizes.length); let any = false;
   if (rig) for (const n of JN) {
-    if (!rig.parts[PART_OF[n]]) continue;
+    if (!jointOn(n)) continue;
     const [u, y] = rig.j[n]; if (u < 0 || u >= 1 || y < 0 || y >= 1) continue;
     const id = lab[Math.floor(y * H) * W + Math.floor(u * W)]; if (id >= 0) { keep[id] = 1; any = true; }
   }
@@ -2256,7 +2286,7 @@ function rigGeom(r) {
   const T = Math.max(0.04, dist2(P.neck, P.pelvis)), Hd = Math.max(0.015, dist2(P.head, P.neck));
   const ext = (a, b, k) => [P[b][0] + (P[b][0] - P[a][0]) * k, P[b][1] + (P[b][1] - P[a][1]) * k];
   const on = r.parts, segs = [];
-  const add = (A, B, bone, rad, part) => { if (on[part] && on[BONES[bone].part]) segs.push({ A, B, bone, r: rad }); };
+  const add = (A, B, bone, rad, part) => { if (on[part] && boneOn(r,bone)) segs.push({ A, B, bone, r: rad }); };
   add(P.pelvis, P.chest, 0, 0.36 * T, 'body'); add(P.chest, P.neck, 0, 0.30 * T, 'body');
   add(P.neck, P.shoA, 0, 0.14 * T, 'arms'); add(P.neck, P.shoB, 0, 0.14 * T, 'arms');
   add(P.neck, ext('neck', 'head', 0.55), 1, Hd, 'head');
@@ -2393,7 +2423,7 @@ function buildWeights() {
   for (const c of comps) { let s = 0; if (cg) for (const cell of c.core) s += cg[cell]; c.onFg = !cg || s / c.core.length > 0.5; }
   rigW = { GW, GH, N, idx, wt, asp, g: geo, comps, A: new Float64Array(NB * 6), fx: new Float32Array(N), fy: new Float32Array(N),
     bx: new Float32Array(N), by: new Float32Array(N), out: new Float32Array(N * 4) };
-  const pins = JN.filter(n=>rig?.pins?.includes(n));
+  const pins = JN.filter(n=>rig?.pins?.includes(n) && jointOn(n));
   if (pins.length) {
     // ピンを囲む格子ごと固定して、補間しても関節の中心がずれないようにする。
     const cell=Math.hypot(asp/GW,1/GH), radius=Math.max(cell*4,dist2(geo.P.neck,geo.P.pelvis)*0.46);
@@ -2423,7 +2453,7 @@ function boneAffines(W,dragAngles=pull?.angles) {
     if (yf - yh > 0.05) legS = (yh + phys.bob - yf) / (yh - yf);
   }
   for (let b = 0; b < NB; b++) {
-    const B = BONES[b], on = rig.parts[B.part], th = on ? phys.th[b]+(dragAngles?.[b] || 0) : 0;
+    const B = BONES[b], on = boneOn(rig,b), th = on ? phys.th[b]+(dragAngles?.[b] || 0) : 0;
     const cs = Math.cos(th), sn = Math.sin(th);
     let m00 = cs, m01 = -sn, m10 = sn, m11 = cs;
     if (b === 0 && on && phys.breath) {   // 呼吸：背骨の向きに少し伸び縮みする
@@ -2443,6 +2473,27 @@ function boneAffines(W,dragAngles=pull?.angles) {
     }
     const o = b * 6; A[o] = m00; A[o + 1] = m01; A[o + 2] = m10; A[o + 3] = m11; A[o + 4] = tx; A[o + 5] = ty;
   }
+  if(!dragAngles || !pull)return;
+  const offset=dragAngles===pull.targets ? pull.shiftGoal : pull.shift;
+  if(!offset[0] && !offset[1])return;
+  for(let b=0;b<NB;b++){A[6*b+4]+=offset[0];A[6*b+5]+=offset[1];}
+  for(const side of ['A','B']){
+    if(!rig.pins?.includes('foot'+side) || !jointOn('foot'+side))continue;
+    const thigh=side==='A'?6:8, H=P['hip'+side], K=P['knee'+side], F=P['foot'+side];
+    const hip=bonePoint(W,0,H), x=F[0]-hip[0], y=F[1]-hip[1], d=Math.hypot(x,y);
+    const a=dist2(H,K), b=dist2(K,F);
+    if(Math.min(d,a,b)<1e-5)continue;
+    const stretch=Math.max(1,d/(a+b)), along=clamp((d*d+stretch*stretch*(a*a-b*b))/(2*d),-a*stretch,a*stretch);
+    const cross=(F[0]-H[0])*(K[1]-H[1])-(F[1]-H[1])*(K[0]-H[0]);
+    const bend=Math.sqrt(Math.max(0,(a*stretch)**2-along**2))*(Math.abs(cross)>0.0001?Math.sign(cross):side==='A'?1:-1);
+    const knee=[hip[0]+(x*along-y*bend)/d,hip[1]+(y*along+x*bend)/d];
+    function align(i,src,end,dst,to){
+      const u=end[0]-src[0],v=end[1]-src[1],dx=to[0]-dst[0],dy=to[1]-dst[1],l=u*u+v*v;
+      const c=(u*dx+v*dy)/l,s=(u*dy-v*dx)/l;
+      A.set([c,-s,s,c,dst[0]-c*src[0]+s*src[1],dst[1]-s*src[0]-c*src[1]],6*i);
+    }
+    align(thigh,H,K,hip,knee);align(thigh+1,K,F,knee,F);
+  }
 }
 // 人物の骨番号と、ドラッグ中にだけ使用する表示先を準備する。
 function makeBonePieces(W) {
@@ -2457,7 +2508,7 @@ function makeBonePieces(W) {
   }
   // 骨の中心線から切り抜きの内側をたどって所属を決める。腕と服の間の背景は越えない。
   function seed(a,b,id) {
-    if (!rig.parts[BONES[id].part]) return;
+    if (!boneOn(rig,id)) return;
     const p=rig.j[a], q=rig.j[b], steps=Math.max(1,Math.ceil(Math.hypot((p[0]-q[0])*w,(p[1]-q[1])*h)*2));
     for (let j=0;j<=steps;j++) {
       const t=j/steps,x=Math.floor((p[0]+t*(q[0]-p[0]))*w),y=Math.floor((p[1]+t*(q[1]-p[1]))*h);
@@ -2496,7 +2547,7 @@ function makeBonePieces(W) {
   if (imgKey==='sample-char' && w===288 && h===384 && sampleHead.parts) {
     for(let i=0;i<n;i++) {
       const b=sampleHead.parts[i]-1;
-      if(BONES[b] && rig.parts[BONES[b].part]) ids[i]=b;
+      if(BONES[b] && boneOn(rig,b)) ids[i]=b;
     }
   }
   // 飛び地も最寄りの骨について動くようにする。
@@ -2595,9 +2646,9 @@ function drawBonePieces(W) {
 // 支点自身のピンは回転可能。子孫のピンを動かしてしまう親骨は回さない。
 function canRotateForPull(b) {
   const bone=BONES[b];
-  if (!rig.parts[bone.part] || softOf(bone.a)<0.05) return false;
+  if (!boneOn(rig,b) || softOf(bone.a)<0.05) return false;
   for (const name of rig.pins || []) {
-    if (name===bone.a) continue;
+    if (!jointOn(name) || name===bone.a) continue;
     let owner=BONES.findIndex(j=>j.b===name);
     if (name==='neck' || name==='shoA' || name==='shoB') owner=0;
     for (;owner>=0;owner=BONES[owner].parent) if (owner===b) return false;
@@ -2623,12 +2674,24 @@ function startPull(uv) {
   boneAffines(W);
   const angles=pull?.angles.slice() || new Float64Array(NB);
   pull={bone,grip,origin:bonePoint(W,bone,grip),chain,angles,targets:angles.slice(),speed:new Float64Array(NB),
+    shift:[0,0],shiftGoal:[0,0],shiftSpeed:[0,0],lastShift:[0,0],
     radius:clamp(W.g.T*0.95,0.06,0.32),released:false};
 }
 const pullLimits={spine:0.13,head:0.27,uarm:0.32,farm:0.48,thigh:0.30,shin:0.43};
 // 手先から親へ順に、指に近づく関節角を求める。骨の長さと支点の位置は変えない。
 function aimPull(dx,dy) {
   const p=pull,W=rigW, goal=[p.origin[0]+dx,p.origin[1]+dy];
+  const pins=(rig.pins || []).filter(jointOn);
+  const canShift=pins.every(n=>/^foot[AB]$/.test(n) && boneOn(rig,n==='footA'?6:8) && boneOn(rig,n==='footA'?7:9)) &&
+    !pins.some(n=>BONES[p.bone].part==='legs' && n.endsWith(BONES[p.bone].a.slice(-1)));
+  const follow=canShift ? (p.bone<=1 ? 0.88 : 0.45) : 0;
+  p.shiftGoal=[dx*follow,dy*follow];
+  // 固定足から届く範囲に腰を収める。脚が伸び切った後にも少しだけ伸びしろを残す。
+  for(let pass=0;pass<4;pass++) for(const foot of pins.filter(n=>/^foot[AB]$/.test(n))) {
+    const side=foot.slice(-1), P=W.g.P,H=P['hip'+side],K=P['knee'+side],F=P[foot];
+    const reach=1.12*(dist2(H,K)+dist2(K,F)), x=H[0]+p.shiftGoal[0]-F[0],y=H[1]+p.shiftGoal[1]-F[1],d=Math.hypot(x,y);
+    if(canShift && d>reach){p.shiftGoal[0]-=x*(1-reach/d);p.shiftGoal[1]-=y*(1-reach/d);}
+  }
   p.targets.fill(0);
   // ほぼ一直線の腕や脚を内側へ押しても曲がれるように、まず2本の骨で届く角度を求める。
   const tip=BONES[p.bone], parent=tip.parent;
@@ -2664,6 +2727,11 @@ function stepPull(h) {
   const p=pull, held=g?.type==='grab' && g.moved;
   const damping=2*Math.sqrt(115)*Math.pow(0.18,S.releaseSway/100);
   let activity=0;
+  for(let i=0;i<2;i++){
+    const v=held ? (p.shiftGoal[i]-p.shift[i])*(1-Math.exp(-h/.09))/h :
+      ((!p.released && !S.releaseSway)?0:p.shiftSpeed[i])*(1-damping*h)-115*p.shift[i]*h;
+    p.shiftSpeed[i]=v;p.shift[i]+=v*h;activity=Math.max(activity,Math.abs(v),Math.abs(p.shift[i]));
+  }
   for (let b=0;b<NB;b++) {
     if (held) {
       const lag=0.045+0.045*Math.max(0,p.chain.indexOf(b));
@@ -2740,7 +2808,7 @@ function stepComp(c, h, ts, Fx, Fy, bodyBob) {
   if (!k) { c.x = c.y = c.vx = c.vy = 0; return; }
   let px = c.gain * Fx * (c.hang ? 1 : 0.8), py = c.gain * Fy * (c.hang ? 0.45 : 1.2);
   if (bodyBob && c.onBody) py -= phys.bobA * (c.hang ? 0.6 : 1.4);
-  if (c.bone >= 0 && rig && rig.parts[BONES[c.bone].part]) {
+  if (c.bone >= 0 && rig && boneOn(rig,c.bone)) {
     const p = BONES[c.bone].parent, a = phys.al[c.bone] + (p >= 0 ? phys.al[p] : 0);
     px += a * c.ry * 0.6; py -= a * c.rx * 0.6;
   }
@@ -2829,7 +2897,7 @@ function stepRig(dt) {
     }
     if (rig) for (let b = 0; b < NB; b++) {
       const B = BONES[b], p = PH[B.ph], sf = softOf(B.a);
-      if (!rig.parts[B.part] || sf < 0.05) { phys.th[b] = phys.om[b] = phys.al[b] = 0; continue; }
+      if (!boneOn(rig,b) || sf < 0.05) { phys.th[b] = phys.om[b] = phys.al[b] = 0; continue; }
       const u = W.g.dir[b];
       let tq = (u[0] * Fy - u[1] * Fx) * p.f * amp;
       if (B.parent >= 0) tq -= phys.al[B.parent] * 0.35;   // 親が急に動くと遅れてしなる
@@ -2852,7 +2920,9 @@ function stepRig(dt) {
   for (let b = 0; b < NB; b++) change = Math.max(change, Math.abs(phys.th[b] - phys.last[b]));
   for (const c of W.comps) change = Math.max(change, Math.abs(c.x - c.lx), Math.abs(c.y - c.ly));
   if (pull) for (let b=0;b<NB;b++) change=Math.max(change,Math.abs(pull.angles[b]-phys.lastDrag[b]));
+  if(pull) for(let i=0;i<2;i++)change=Math.max(change,Math.abs(pull.shift[i]-pull.lastShift[i]));
   if (phys.active && !(hadPull && !pull) && change<2e-5) return;
+  if(pull) pull.lastShift=[...pull.shift];
   if (pull) phys.lastDrag.set(pull.angles); else phys.lastDrag.fill(0);
   phys.last.set(phys.th); phys.lastBreath = phys.breath; phys.lastBob = phys.bob; phys.lastHy = phys.hy;
   for (const c of W.comps) { c.lx = c.x; c.ly = c.y; }
@@ -3407,7 +3477,7 @@ async function importRigFile(file) {
     let j = JSON.parse(await file.text());
     if (Array.isArray(j)) j = j[0];
     let r = null;
-    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
+    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', disabledBones:Array.isArray(j.disabledBones)?j.disabledBones.filter(n=>JN.includes(n)):[], ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
     else if (j && Array.isArray(j.people) && j.people[0]?.pose_keypoints_2d) {
       const k = j.people[0].pose_keypoints_2d, cw = j.canvas_width || img.srcW, ch = j.canvas_height || img.srcH;
       const px = k.some((v, i) => i % 3 !== 2 && v > 1.5);
@@ -3446,7 +3516,7 @@ function jointScreen(n) {
 function hitJoint(x, y, type) {
   if (!rig) return null;
   let best = null, bd = type === 'mouse' ? 18 : 34;
-  for (const n of JN) { const [sx, sy] = jointScreen(n), d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; best = n; } }
+  for (const n of JN) { if(!jointOn(n))continue; const [sx, sy] = jointScreen(n), d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; best = n; } }
   return best;
 }
 function imageRect() { const c = effCenter(), s = scaleAt(view.zoom), w = s * img.w, h = s * img.h; return [SW / 2 - c[0] * w, SH / 2 - c[1] * h, w, h]; }
@@ -3476,16 +3546,18 @@ function drawSkeleton(alpha, handles) {
   const [hx, hy] = jointScreen('head'), [nx, ny] = jointScreen('neck');
   ovx.globalAlpha = alpha;
   ovx.setLineDash([5, 6]); ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(255,209,102,.7)';
-  ovx.beginPath(); ovx.arc(hx, hy, Math.hypot(hx - nx, hy - ny), 0, Math.PI * 2); ovx.stroke();
+  if(boneOn(rig,1)){ ovx.beginPath(); ovx.arc(hx, hy, Math.hypot(hx - nx, hy - ny), 0, Math.PI * 2); ovx.stroke(); }
   for (const [a, b, part] of LINKS) {
-    const on = rig.parts[part], A = jointScreen(a), B = jointScreen(b);
-    ovx.globalAlpha = alpha * (on ? 1 : 0.35); ovx.setLineDash(on ? [] : [6, 6]);
+    if(!linkOn(a,b))continue;
+    const A = jointScreen(a), B = jointScreen(b);
+    ovx.globalAlpha = alpha; ovx.setLineDash([]);
     ovx.beginPath(); ovx.moveTo(A[0], A[1]); ovx.lineTo(B[0], B[1]);
     ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.lineWidth = 5; ovx.stroke();
     ovx.strokeStyle = PART_COLOR[part]; ovx.lineWidth = 2.5; ovx.stroke();
   }
   ovx.setLineDash([]);
   if (handles) for (const n of JN) {
+    if(!jointOn(n))continue;
     const part = PART_OF[n], [x, y] = jointScreen(n), sel = g?.type === 'joint' && g.name === n;
     ovx.globalAlpha = alpha * (rig.parts[part] ? 1 : 0.4);
     if (n === selBone) {   // 柔らかさを変える関節
@@ -3507,6 +3579,7 @@ function drawSkeleton(alpha, handles) {
   ovx.globalAlpha = 1;
 }
 function updateRigBar() {
+  syncBoneChoice();
   document.querySelectorAll('#rigParts [data-part]').forEach((b) => b.classList.toggle('on', !!rig?.parts[b.dataset.part]));
   $('#rigParts').hidden = !rig; $('#btnRigClear').hidden = !rig;
   const pinsButton=$('#btnPins');
