@@ -6,9 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="のぞきフォト">
+<meta name="apple-mobile-web-app-title" content="Nozomi-photo">
 <meta name="theme-color" content="#000000">
-<title>のぞきフォト（試作）</title>
+<title>Nozomi-photo（試作）</title>
 <style>
   :root { color-scheme: dark; --bg:#0a0a0c; --fg:#f2f2f4; --mut:#a4a4ad; --pill:rgba(28,28,32,.74); --line:rgba(255,255,255,.15); --acc:#7cc4ff; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -109,7 +109,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.9.4</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.5</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -242,6 +242,8 @@
   <label class="chk"><input type="checkbox" data-k="mouthMotion">ときどき口元を動かす</label>
   <div class="field"><div class="lab"><label for="headYaw">頭を左右に向ける角度</label><output></output></div>
     <input id="headYaw" type="range" data-k="headYaw" min="0" max="15" step="1" data-fmt="°"></div>
+  <div class="field"><div class="lab"><label for="headPitch">頭を上下に向ける角度</label><output></output></div>
+    <input id="headPitch" type="range" data-k="headPitch" min="0" max="12" step="1" data-fmt="°"></div>
   <div class="field"><div class="lab"><label for="breathRate">息づかいの頻度</label><output></output></div><input id="breathRate" type="range" data-k="breathRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="breathGain">息づかいの大きさ</label><output></output></div><input id="breathGain" type="range" data-k="breathGain" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
@@ -281,7 +283,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.4';
+const VERSION = '0.9.5';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -292,7 +294,7 @@ const $ = (s) => document.querySelector(s);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const isTouch = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
-$('#ver').textContent = `のぞきフォト 試作 v${VERSION}`;
+$('#ver').textContent = `Nozomi-photo 試作 v${VERSION}`;
 
 // ======================================================================
 // 設定
@@ -302,7 +304,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true, headYaw: 10,
+  breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true, headYaw: 10, headPitch: 7,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
@@ -385,7 +387,7 @@ uniform float uPhotoEyeAspect;
 uniform vec4 uMouthAxis;
 uniform float uMouthOpen;
 uniform vec4 uHeadBox;
-uniform vec2 uHeadTurn;
+uniform vec4 uHeadTurn; // 左右と上下それぞれの sin, cos
 uniform float uEdgeWidth;
 uniform vec2 uViewCenter, uSpan, uGaze;
 uniform float uBlink;
@@ -501,19 +503,23 @@ vec3 blinkColor(vec2 q, vec2 gx, vec2 gy) {
 }
 // 頭の奥行きを使い、回転後の表示位置から元画像上の点を逆算する。
 vec2 headUV(vec2 q) {
-  if (abs(uHeadTurn.x) < 0.0001) return q;
+  if (max(abs(uHeadTurn.x),abs(uHeadTurn.z)) < 0.0001) return q;
   vec2 p = (q-uHeadBox.xy)/uHeadBox.zw;
   if (any(lessThan(p,vec2(0.0))) || any(greaterThan(p,vec2(1.0)))) return q;
   vec2 surface = textureLod(uHeadDepth,p,0.0).rg;
   if (surface.g < 0.001) return q;
-  float x = p.x;
+  // 深さは頭の枠の幅が単位。上下の変位を高さの単位に直す。
+  float widthOverHeight = (uHeadBox.z*uTexSize.x)/(uHeadBox.w*uTexSize.y);
+  vec2 source = p;
   for (int i=0; i<3; i++) {
-    float z = i == 0 ? surface.r : textureLod(uHeadDepth,vec2(x,p.y),0.0).r;
+    float z = i == 0 ? surface.r : textureLod(uHeadDepth,source,0.0).r;
     z = z*1.12-0.40;
-    float source = 0.5+(p.x-0.5-uHeadTurn.x*z)/uHeadTurn.y;
-    x = clamp(mix(p.x,source,surface.g),0.0,1.0);
+    float x = (p.x-0.5-uHeadTurn.x*z)/uHeadTurn.y;
+    float turnedZ = uHeadTurn.y*z-uHeadTurn.x*x;
+    float y = (p.y-0.55-uHeadTurn.z*turnedZ*widthOverHeight)/uHeadTurn.w;
+    source = clamp(mix(p,vec2(0.5+x,0.55+y),surface.g),0.0,1.0);
   }
-  return uHeadBox.xy+uHeadBox.zw*vec2(x,p.y);
+  return uHeadBox.xy+uHeadBox.zw*source;
 }
 vec3 portraitColor(vec2 q, vec2 gx, vec2 gy) {
   // 目・口・顔の色を同じ回転後の座標で合成する。
@@ -1287,8 +1293,11 @@ function draw(dt) {
   const sample = imgKey === 'sample-char' && warpOn && rig?.parts.head && S.gestures;
   const blink = sample ? gesture.blink : photo?.texture && S.gestures && !rigEdit ? photo.blink : 0;
   const mouth = photo?.mouthTex ? (rigEdit ? editMode === 'mouth' && previewMouth ? 1 : 0 : S.mouthMotion ? photo.mouthOpen : 0) : 0;
-  const turn = photo?.headTex && !rigEdit ? clamp(look.x/S.range,-1,1)*S.headYaw*Math.PI/180 : 0;
-  const key = [c[0], c[1], ...skew, blink, mouth, turn, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
+  const headTurn = photo?.headTex && !rigEdit;
+  const yaw = headTurn ? clamp(look.x/S.range,-1,1)*S.headYaw*Math.PI/180 : 0;
+  // 背面を上に向けると見上げる。マウスでは画面の上側が見上げる向き。
+  const pitch = headTurn ? clamp(look.y/S.range,-1,1)*S.headPitch*Math.PI/180*(lookSrc === 'マウス' ? -1 : 1) : 0;
+  const key = [c[0], c[1], ...skew, blink, mouth, yaw, pitch, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -1298,8 +1307,8 @@ function draw(dt) {
   gl.useProgram(mainProg.p);
   gl.uniform1f(u.uBlink, blink);
   gl.uniform1f(u.uMouthOpen,mouth);
-  gl.uniform2f(u.uHeadTurn,Math.sin(turn),Math.cos(turn));
-  if (turn) gl.uniform4fv(u.uHeadBox,photo.head.box);
+  gl.uniform4f(u.uHeadTurn,Math.sin(yaw),Math.cos(yaw),Math.sin(pitch),Math.cos(pitch));
+  if (yaw || pitch) gl.uniform4fv(u.uHeadBox,photo.head.box);
   const photoBlink = photo && blink > 0;
   gl.uniform1i(u.uSampleLids,sample && sampleLidTex && blink > 0 ? 1 : 0);
   gl.uniform1i(u.uPhotoLids,photoBlink ? 1 : 0);
@@ -1316,7 +1325,7 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.edge : flatDepth); gl.uniform1i(u.uEdge, 4);
   gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, photoBlink ? photo.texture : sample && sampleLidTex ? sampleLidTex : flatDepth); gl.uniform1i(u.uLidSkin, 5);
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, mouth ? photo.mouthTex : flatDepth); gl.uniform1i(u.uLipCurve, 6);
-  gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, turn ? photo.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
+  gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, yaw || pitch ? photo.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
   gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);

@@ -1,4 +1,4 @@
-# AGENTS.md — のぞきフォト
+# AGENTS.md — Nozomi-photo
 
 このリポジトリを編集するエージェント（Codex など）向けの指示です。利用者向けの説明は README.md にあります。
 
