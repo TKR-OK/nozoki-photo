@@ -110,7 +110,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.8</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.9</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -294,7 +294,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.8';
+const VERSION = '0.9.9';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -394,8 +394,8 @@ in vec2 vBase;
 out vec4 outColor;
 uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge, uLidSkin, uLipCurve, uHeadDepth;
 uniform bool uBonePieces;
-uniform sampler2D uPieceId;
-uniform vec3 uInvX[10],uInvY[10];
+uniform highp sampler2D uSkinMap;
+uniform vec2 uMapEncoding;
 uniform bool uSampleLids;
 uniform bool uPhotoLids;
 uniform vec4 uPhotoEyeA, uPhotoEyeB;
@@ -418,9 +418,9 @@ float dv(float d) { return mix(d, 1.0 - d, uDInv); }
 vec2 Wl(vec2 p, int L) {
   if (uWarpOn == 0) return p;
   if (L==1 && uBonePieces) {
-    int b=int(textureLod(uPieceId,p,0.0).r*255.0+0.5)-1;
-    if (b<0) return vec2(-4.0);
-    vec3 dest=vec3(p,1.0); p=vec2(dot(uInvX[b],dest),dot(uInvY[b],dest));
+    vec4 m=textureLod(uSkinMap,p,0.0);
+    if (m.a<0.5 || any(lessThan(p,vec2(0))) || any(greaterThan(p,vec2(1)))) return vec2(-4.0);
+    return p+(m.rg/m.a-uMapEncoding.x)*uMapEncoding.y;
   }
   vec4 w = textureLod(uWarp, p, 0.0);
   return p + (L == 2 ? w.ba : w.rg);
@@ -698,33 +698,36 @@ function program(vs, fs) {
   for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
   return { p, u };
 }
-// 動かした骨の番号だけを小さな画像に描く。色は元写真を本来の解像度で読む。
+// 元画像の座標を共有する三角形で人物を動かし、表示先から元画像への変位を記録する。
 const pieceVS=`#version 300 es
 precision highp float;
+layout(location=0) in vec2 aPos;
+layout(location=1) in vec4 aBones;
+layout(location=2) in vec4 aWeights;
+uniform highp sampler2D uBaseWarp;
 uniform vec3 uX[10],uY[10];
-uniform vec4 uBoxes[10];
 out vec2 vSource;
-flat out int vBone;
 void main() {
-  const int order[10]=int[10](6,7,8,9,0,1,2,3,4,5);
-  int b=order[gl_InstanceID]; vBone=b;
-  vec2 corner=vec2(gl_VertexID&1,gl_VertexID>>1);
-  vSource=mix(uBoxes[b].xy,uBoxes[b].zw,corner);
-  vec3 q=vec3(vSource,1.0);
-  gl_Position=vec4(vec2(dot(uX[b],q),dot(uY[b],q))*2.0-1.0,0.0,1.0);
+  vec2 base=aPos;
+  for(int i=0;i<3;i++) base=aPos-textureLod(uBaseWarp,base,0.0).rg;
+  vec3 q=vec3(base,1.0); vec2 dest=vec2(0.0);
+  for(int i=0;i<4;i++) {
+    int b=int(aBones[i]);
+    dest+=aWeights[i]*vec2(dot(uX[b],q),dot(uY[b],q));
+  }
+  vSource=aPos;
+  gl_Position=vec4(dest*2.0-1.0,0.0,1.0);
 }`;
 const pieceFS=`#version 300 es
 precision highp float;
-uniform sampler2D uOwner,uBaseWarp,uMask;
+uniform sampler2D uMask;
+uniform vec2 uInvSize,uMapEncoding;
 in vec2 vSource;
-flat in int vBone;
 out vec4 o;
 void main(){
-  vec2 q=vSource+texture(uBaseWarp,vSource).rg;
-  if (texture(uMask,q).g<=0.5) discard;
-  ivec2 owner=ivec2(texture(uOwner,q).rg*255.0+0.5);
-  if (owner.x!=vBone+1 && owner.y!=vBone+1) discard;
-  o=vec4(float(vBone+1)/255.0,0.0,0.0,1.0);
+  if(texture(uMask,vSource).g<0.45) discard;
+  vec2 delta=vSource-gl_FragCoord.xy*uInvSize;
+  o=vec4(delta/uMapEncoding.y+uMapEncoding.x,0.0,1.0);
 }`;
 let pieceProg=null;
 const mainProg = program(VS, FS);
@@ -1458,8 +1461,8 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, yaw || pitch ? head.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
   const pieces=warpOn && pull && lay && rigW.pieces?.valid && rigW.pieces;
   gl.uniform1i(u.uBonePieces,pieces ? 1 : 0);
-  gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D,pieces ? pieces.visible : flatDepth); gl.uniform1i(u.uPieceId,8);
-  if (pieces) { gl.uniform3fv(u['uInvX[0]'],pieces.invX); gl.uniform3fv(u['uInvY[0]'],pieces.invY); }
+  gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D,pieces ? pieces.visible : flatDepth); gl.uniform1i(u.uSkinMap,8);
+  if (pieces) gl.uniform2fv(u.uMapEncoding,pieces.encoding);
   gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
@@ -2352,7 +2355,7 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
 }
 // 格子の各点が、どの骨にどれだけ付いて動くか（骨から離れるほど動かない）と、塗った範囲の揺れ方を先に計算しておく
 function buildWeights() {
-  if (rigW?.pieces) { const r=rigW.pieces; gl.deleteFramebuffer(r.fb); gl.deleteTexture(r.map); gl.deleteTexture(r.visible); }
+  if (rigW?.pieces) { const r=rigW.pieces; gl.deleteFramebuffer(r.fb); gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
   rigW = null;
   if (!img || (!rig && !mask && !cut)) return;
   const asp = img.srcW / img.srcH;
@@ -2496,75 +2499,97 @@ function makeBonePieces(W) {
       if(BONES[b] && rig.parts[BONES[b].part]) ids[i]=b;
     }
   }
-  const data=new Uint8Array(n*4), boxes=new Float32Array(NB*4);
-  for (let b=0;b<NB;b++) boxes.set([1,1,0,0],b*4);
-  const cover=(b,x,y)=>{
-    const j=b*4; boxes[j]=Math.min(boxes[j],x); boxes[j+1]=Math.min(boxes[j+1],y);
-    boxes[j+2]=Math.max(boxes[j+2],x); boxes[j+3]=Math.max(boxes[j+3],y);
-  };
-  for(let i=0;i<n;i++){
-    const x=(i%w+0.5)/w,y=(Math.floor(i/w)+0.5)/h;
-    let b=ids[i];
-    // 離れた髪飾りや輪郭の縁は近い骨に付ける。
-    if (b<0) {
-      const cell=Math.floor(y*W.GH)*W.GW+Math.floor(x*W.GW);
-      b=W.idx[cell*4];
-      if(b<0 && alpha[i*4+3]>0) {
-        let best=Infinity;
-        for (const s of W.g.segs) { const d=segDist(x*W.asp,y,s.A,s.B); if(d<best){best=d;b=s.bone;} }
-      }
-      ids[i]=b;
-    }
-    if (b<0) continue;
-    data[i*4]=b+1;
-    if (alpha[i*4+3]<4) continue;
-    cover(b,x,y);
-    // ひじ・肩など、つながった支点のすぐ周りだけ両方の部品に少し含める。
-    for(let child=1;child<NB;child++){
-      const parent=BONES[child].parent;
-      if (parent<0 || (b!==child && b!==parent)) continue;
-      const p=W.g.P[BONES[child].a], radius=W.g.T*(child===1 ? 0.11 : 0.075);
-      if (Math.hypot(x*W.asp-p[0],y-p[1])<radius) {
-        const other=b===child ? parent : child; data[i*4+1]=other+1; cover(other,x,y); break;
-      }
+  // 飛び地も最寄りの骨について動くようにする。
+  for (let i=0;i<n;i++) if (ids[i]<0 && alpha[4*i+3]>0) {
+    const x=(i%w+0.5)/w, y=(Math.floor(i/w)+0.5)/h;
+    let best=Infinity;
+    for (const seg of W.g.segs) {
+      const d=segDist(x*W.asp,y,seg.A,seg.B);
+      if(d<best){best=d; ids[i]=seg.bone;}
     }
   }
-  for(let b=0;b<NB;b++){
-    const j=b*4; if(boxes[j]>boxes[j+2]) { boxes.fill(0,j,j+4); continue; }
-    for (let i=0;i<4;i++) boxes[j+i]=clamp(boxes[j+i]+(i<2 ? -1 : 1)*0.09,0,1);
+  // 骨の境界でだけ重みを混ぜる。隣り合う面は同じ頂点を参照するので、
+  // 肩・ひじの両側が異なる骨で回転しても、その間に背景がのぞかない。
+  const cols=Math.ceil(w/2)+1, rows=Math.ceil(h/2)+1, count=cols*rows;
+  const coverage=new Float32Array(count), owner=new Int16Array(count);
+  const radius=clamp(Math.round(W.g.T*rows*0.055),1,5);
+  for (let j=0;j<rows;j++) for (let i=0;i<cols;i++) {
+    const v=j*cols+i, x=Math.round(i*(w-1)/(cols-1)), y=Math.round(j*(h-1)/(rows-1)), at=y*w+x;
+    owner[v]=ids[at]; coverage[v]=alpha[4*at+3]/255;
   }
+  const fields=Array.from({length:NB},(_,b)=>{
+    const src=coverage.map((val,v)=>owner[v]===b ? val : 0);
+    return boxBlur(boxBlur(src,cols,rows,radius),cols,rows,radius);
+  });
+  const stride=10, verts=new Float32Array(count*stride), labels=new Uint8Array(count);
+  for (let v=0;v<count;v++) {
+    const j=v*stride;
+    verts[j]=(v%cols)/(cols-1); verts[j+1]=Math.floor(v/cols)/(rows-1);
+    let sum=0;
+    for (let k=0;k<4;k++) {
+      let best=0;
+      for (let b=1;b<NB;b++) if (fields[b][v]>fields[best][v]) best=b;
+      const val=fields[best][v];
+      if(val<=0) break;
+      fields[best][v]=0; verts[j+2+k]=best; verts[j+6+k]=val; sum+=val;
+    }
+    if(sum>0) for(let k=0;k<4;k++) verts[j+6+k]/=sum;
+    else { verts[j+2]=Math.max(0,owner[v]); verts[j+6]=1; }
+    labels[v]=verts[j+2];
+  }
+  // 元の前後関係を使って、腕が胴に重なった所は腕を手前に描く。
+  const groups=Array.from({length:NB},()=>[]);
+  for(let y=0;y<rows-1;y++) for(let x=0;x<cols-1;x++) {
+    const v=y*cols+x;
+    groups[labels[v]].push(v,v+1,v+cols,v+1,v+cols+1,v+cols);
+  }
+  const order=[6,7,8,9,0,1,2,3,4,5];
+  const elements=new Uint16Array(order.flatMap(b=>groups[b]));
+  const mesh=gl.createVertexArray(), vertices=gl.createBuffer(), indices=gl.createBuffer();
+  gl.bindVertexArray(mesh);
+  gl.bindBuffer(gl.ARRAY_BUFFER,vertices); gl.bufferData(gl.ARRAY_BUFFER,verts,gl.STATIC_DRAW);
+  for(const [loc,size,offset] of [[0,2,0],[1,4,2],[2,4,6]]) {
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,size,gl.FLOAT,false,4*stride,4*offset);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indices); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,elements,gl.STATIC_DRAW);
+  gl.bindVertexArray(vao);
   if (!pieceProg) pieceProg=program(pieceVS,pieceFS);
-  const nearest=()=>{gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);};
-  const map=rawTex(data,w,h); nearest();
-  const visible=makeTex(null,{w:cut.w,h:cut.h}); nearest();
-  const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+  const visible=gl.createTexture(), fb=gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D,visible); setParams(false);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,visible,0);
+  let floating=!!gl.getExtension('EXT_color_buffer_float');
+  if (floating) {
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,cut.w,cut.h,0,gl.RGBA,gl.HALF_FLOAT,null);
+    floating=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
+  }
+  if (!floating) gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB10_A2,cut.w,cut.h,0,gl.RGBA,gl.UNSIGNED_INT_2_10_10_10_REV,null);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-  return {map,visible,fb,boxes,ids,w,h,base:new Float64Array(NB*6),x:new Float32Array(NB*3),y:new Float32Array(NB*3),invX:new Float32Array(NB*3),invY:new Float32Array(NB*3)};
+  return {visible,fb,vao:mesh,vertices,indices,count:elements.length,encoding:new Float32Array(floating ? [0,1] : [0.5,2]),
+    ids,w,h,base:new Float64Array(NB*6),x:new Float32Array(NB*3),y:new Float32Array(NB*3)};
 }
 function drawBonePieces(W) {
   const r=W.pieces;
   r.base.set(W.A); boneAffines(W); r.valid=true;
   for(let b=0;b<NB;b++){
     const i=b*6,j=b*3,A=W.A,B=r.base;
-    // 通常の姿勢からドラッグ後の姿勢への差分。描画時は逆行列で元の画素を読む。
+    // 通常の姿勢からドラッグ後の姿勢への差分。各頂点には周囲の骨の回転を適用する。
     const det=B[i]*B[i+3]-B[i+1]*B[i+2];
     const xx=(A[i]*B[i+3]-A[i+1]*B[i+2])/det,xy=(A[i+1]*B[i]-A[i]*B[i+1])/det;
     const yx=(A[i+2]*B[i+3]-A[i+3]*B[i+2])/det,yy=(A[i+3]*B[i]-A[i+2]*B[i+1])/det;
     const dx=(A[i+4]-xx*B[i+4]-xy*B[i+5])/W.asp,dy=A[i+5]-yx*B[i+4]-yy*B[i+5];
-    const m=xy/W.asp,n=yx*W.asp,d=xx*yy-m*n;
+    const m=xy/W.asp,n=yx*W.asp;
     r.x.set([xx,m,dx],j);r.y.set([n,yy,dy],j);
-    r.invX.set([yy/d,-m/d,(m*dy-yy*dx)/d],j);r.invY.set([-n/d,xx/d,(n*dx-xx*dy)/d],j);
   }
   const u=pieceProg.u;
   gl.bindFramebuffer(gl.FRAMEBUFFER,r.fb);gl.viewport(0,0,cut.w,cut.h);
   const dithering=gl.isEnabled(gl.DITHER);gl.disable(gl.DITHER);
-  gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pieceProg.p);gl.bindVertexArray(vao);
-  gl.uniform3fv(u['uX[0]'],r.x);gl.uniform3fv(u['uY[0]'],r.y);gl.uniform4fv(u['uBoxes[0]'],r.boxes);
-  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,r.map);gl.uniform1i(u.uOwner,0);
+  gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pieceProg.p);gl.bindVertexArray(r.vao);
+  gl.uniform3fv(u['uX[0]'],r.x);gl.uniform3fv(u['uY[0]'],r.y);
+  gl.uniform2f(u.uInvSize,1/cut.w,1/cut.h);gl.uniform2fv(u.uMapEncoding,r.encoding);
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,warpTex);gl.uniform1i(u.uBaseWarp,1);
   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,layer.tex);gl.uniform1i(u.uMask,2);
-  gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NB);
+  gl.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_SHORT,0); gl.bindVertexArray(vao);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.activeTexture(gl.TEXTURE0);if(dithering)gl.enable(gl.DITHER);
 }
 // 支点自身のピンは回転可能。子孫のピンを動かしてしまう親骨は回さない。
@@ -3403,7 +3428,7 @@ const HINT = {
   bone: '点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます。点に触れると、その関節の柔らかさを下で変えられます（左右は画面で見た向き）。2本指で拡大・縮小でき、画像の外にも置けます',
   bone0: '骨格がありません。「自動で推定」か「ひな形」で置きます。骨格を置かずに、塗った範囲だけを揺らすこともできます',
   paint: '髪・布は下ほど揺れます。やわらかは水色が濃いところほど大きく揺れます。指を離して重ね塗りすると濃くなります。2本指で拡大・移動',
-  cut: '人物の範囲を決めます（暗くない所が人物）。「深度から自動」で作り、境目の深さで調整し、はみ出しや足りない所はブラシで直します。切り抜くと背景は固定され、人物だけが揺れます',
+  cut: '人物の範囲を決めます（緑は除外、元の色は人物）。「深度から自動」で作り、境目の深さで調整し、はみ出しや足りない所はブラシで直します。切り抜くと背景は固定され、人物だけが揺れます',
 };
 // 深度から切り抜きを作り直す（undo：取り消せるよう、今の切り抜きを残す）
 function applyAutoCut(thr, undo) {
@@ -3430,8 +3455,8 @@ function drawOverlay() {
   if (!img) return;
   ovx.setTransform(DPR, 0, 0, DPR, 0, 0); ovx.lineCap = 'round';
   const [x0, y0, iw, ih] = imageRect(), paint = editMode === 'paint', cutM = editMode === 'cut';
-  if (cutM) {   // 切り抜き：人物の外を暗くする
-    ovx.fillStyle = 'rgba(0,0,0,.62)'; ovx.fillRect(x0, y0, iw, ih);
+  if (cutM) {   // 切り抜き：除外する範囲に緑を重ねる
+    ovx.fillStyle = 'rgba(20,218,83,.62)'; ovx.fillRect(x0, y0, iw, ih);
     if (cut) { ovx.globalCompositeOperation = 'destination-out'; ovx.drawImage(cut.cv, x0, y0, iw, ih); ovx.globalCompositeOperation = 'source-over'; }
   }
   // 画像の枠（縮小すると、外にも骨格の点を置ける）
@@ -3444,7 +3469,7 @@ function drawOverlay() {
   if ((paint || cutM) && cursor) {
     ovx.beginPath(); ovx.arc(cursor.x, cursor.y, brush.size / 2, 0, Math.PI * 2);
     ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.stroke();
-    ovx.lineWidth = 1.5; ovx.strokeStyle = cutM ? (brush.cmat === 'sub' ? '#ff6b6b' : '#ffffff') : brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
+    ovx.lineWidth = 1.5; ovx.strokeStyle = cutM ? (brush.cmat === 'sub' ? '#14da53' : '#ffffff') : brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
   }
 }
 function drawSkeleton(alpha, handles) {
