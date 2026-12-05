@@ -109,7 +109,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>のぞきフォト<small>試作 v0.9.3</small></h1>
+  <h1>のぞきフォト<small>試作 v0.9.4</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -240,6 +240,8 @@
   <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
   <label class="chk"><input type="checkbox" data-k="gestures">ときどき首をかしげる・まばたきする</label>
   <label class="chk"><input type="checkbox" data-k="mouthMotion">ときどき口元を動かす</label>
+  <div class="field"><div class="lab"><label for="headYaw">頭を左右に向ける角度</label><output></output></div>
+    <input id="headYaw" type="range" data-k="headYaw" min="0" max="15" step="1" data-fmt="°"></div>
   <div class="field"><div class="lab"><label for="breathRate">息づかいの頻度</label><output></output></div><input id="breathRate" type="range" data-k="breathRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="breathGain">息づかいの大きさ</label><output></output></div><input id="breathGain" type="range" data-k="breathGain" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
@@ -279,7 +281,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.3';
+const VERSION = '0.9.4';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -300,7 +302,7 @@ const DEFAULTS = {
   autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false,
-  breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true,
+  breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true, headYaw: 10,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
 const SKEY = 'nozoki.settings.v1';
@@ -375,13 +377,15 @@ const FS = `#version 300 es
 precision highp float;
 in vec2 vBase;
 out vec4 outColor;
-uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge, uLidSkin, uLipCurve;
+uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge, uLidSkin, uLipCurve, uHeadDepth;
 uniform bool uSampleLids;
 uniform bool uPhotoLids;
 uniform vec4 uPhotoEyeA, uPhotoEyeB;
 uniform float uPhotoEyeAspect;
 uniform vec4 uMouthAxis;
 uniform float uMouthOpen;
+uniform vec4 uHeadBox;
+uniform vec2 uHeadTurn;
 uniform float uEdgeWidth;
 uniform vec2 uViewCenter, uSpan, uGaze;
 uniform float uBlink;
@@ -495,7 +499,25 @@ vec3 blinkColor(vec2 q, vec2 gx, vec2 gy) {
   vec3 lid = mix(skin.rgb*(1.0-0.055*shade),vec3(0.22,0.14,0.18),0.82*lash);
   return mix(base,lid,skin.a*max(cover,lash));
 }
+// 頭の奥行きを使い、回転後の表示位置から元画像上の点を逆算する。
+vec2 headUV(vec2 q) {
+  if (abs(uHeadTurn.x) < 0.0001) return q;
+  vec2 p = (q-uHeadBox.xy)/uHeadBox.zw;
+  if (any(lessThan(p,vec2(0.0))) || any(greaterThan(p,vec2(1.0)))) return q;
+  vec2 surface = textureLod(uHeadDepth,p,0.0).rg;
+  if (surface.g < 0.001) return q;
+  float x = p.x;
+  for (int i=0; i<3; i++) {
+    float z = i == 0 ? surface.r : textureLod(uHeadDepth,vec2(x,p.y),0.0).r;
+    z = z*1.12-0.40;
+    float source = 0.5+(p.x-0.5-uHeadTurn.x*z)/uHeadTurn.y;
+    x = clamp(mix(p.x,source,surface.g),0.0,1.0);
+  }
+  return uHeadBox.xy+uHeadBox.zw*vec2(x,p.y);
+}
 vec3 portraitColor(vec2 q, vec2 gx, vec2 gy) {
+  // 目・口・顔の色を同じ回転後の座標で合成する。
+  q = headUV(q);
   vec3 base = blinkColor(q,gx,gy);
   if (uMouthOpen <= 0.0) return base;
   vec2 d = q*vec2(uPhotoEyeAspect,1.0)-uMouthAxis.xy;
@@ -1265,7 +1287,8 @@ function draw(dt) {
   const sample = imgKey === 'sample-char' && warpOn && rig?.parts.head && S.gestures;
   const blink = sample ? gesture.blink : photo?.texture && S.gestures && !rigEdit ? photo.blink : 0;
   const mouth = photo?.mouthTex ? (rigEdit ? editMode === 'mouth' && previewMouth ? 1 : 0 : S.mouthMotion ? photo.mouthOpen : 0) : 0;
-  const key = [c[0], c[1], ...skew, blink, mouth, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
+  const turn = photo?.headTex && !rigEdit ? clamp(look.x/S.range,-1,1)*S.headYaw*Math.PI/180 : 0;
+  const key = [c[0], c[1], ...skew, blink, mouth, turn, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
   lastKey = key; dirty = false; lastSteps = steps; draws++;
 
@@ -1275,6 +1298,8 @@ function draw(dt) {
   gl.useProgram(mainProg.p);
   gl.uniform1f(u.uBlink, blink);
   gl.uniform1f(u.uMouthOpen,mouth);
+  gl.uniform2f(u.uHeadTurn,Math.sin(turn),Math.cos(turn));
+  if (turn) gl.uniform4fv(u.uHeadBox,photo.head.box);
   const photoBlink = photo && blink > 0;
   gl.uniform1i(u.uSampleLids,sample && sampleLidTex && blink > 0 ? 1 : 0);
   gl.uniform1i(u.uPhotoLids,photoBlink ? 1 : 0);
@@ -1291,6 +1316,7 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, lay ? layer.edge : flatDepth); gl.uniform1i(u.uEdge, 4);
   gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, photoBlink ? photo.texture : sample && sampleLidTex ? sampleLidTex : flatDepth); gl.uniform1i(u.uLidSkin, 5);
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, mouth ? photo.mouthTex : flatDepth); gl.uniform1i(u.uLipCurve, 6);
+  gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, turn ? photo.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
   gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
@@ -2470,14 +2496,22 @@ const EYE_LOOPS = [
   [[362,398,384,385,386,387,388,466,263],[362,382,381,380,374,373,390,249,263]],
 ];
 const MOUTH_LOOP = [[61,191,80,81,13,311,310,415,291],[61,95,88,178,14,402,318,324,291]];
+const HEAD_GRID = 80;
 const EMPTY_EYE = [0,0,0,0];
 let photoEyeScene = null, photoEyeModel = null, editEye = 0, editEyePoint = 0, placingEyePoint = false;
+let headTriangles = [];
 let previewMouth = false;
 
 function photoEyeDetector() {
   photoEyeModel ||= (async () => {
     const mp = await import(`${MP_URL}/vision_bundle.mjs`);
     const files = await mp.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+    const links = mp.FaceLandmarker.FACE_LANDMARKS_TESSELATION || [];
+    headTriangles = [];
+    for (let i=0;i+2<links.length;i+=3) {
+      const a=links[i], b=links[i+1], c=links[i+2];
+      if (a.end === b.start && b.end === c.start && c.end === a.start) headTriangles.push([a.start,b.start,c.start]);
+    }
     return mp.FaceLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: EYE_MODEL, delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1,
     });
@@ -2494,12 +2528,13 @@ function eyeHandles(map) {
 function loadPhotoEyes(key) {
   if (photoEyeScene?.texture) gl.deleteTexture(photoEyeScene.texture);
   if (photoEyeScene?.mouthTex) gl.deleteTexture(photoEyeScene.mouthTex);
+  if (photoEyeScene?.headTex) gl.deleteTexture(photoEyeScene.headTex);
   photoEyeScene = null; editEye = editEyePoint = 0; placingEyePoint = false;
   if (key === 'sample-char' || key === 'sample-landscape') { if (editMode === 'eyes' || editMode === 'mouth') editMode = 'bone'; return; }
   const scene = photoEyeScene = { key, src:img.src, w:img.srcW, h:img.srcH, aspect:img.srcW/img.srcH,
     maps:[null,null], handles:[eyeHandles(null),eyeHandles(null)], texture:null, basis:[EMPTY_EYE,EMPTY_EYE],
     blinkWait:1.5, blinkTime:-1, blink:0, mouthOpen:0, mouthTime:0, mouthAt:3.4, mouthMap:null, mouthHandles:eyeHandles(null), mouthTex:null,
-    version:0, detecting:false, status:'' };
+    head:null, headTex:null, version:0, detecting:false, status:'' };
   try {
     const saved = JSON.parse(localStorage.getItem(EYE_KEY+key) || 'null');
     if (saved) {
@@ -2513,14 +2548,15 @@ function loadPhotoEyes(key) {
         ? saved.mouthHandles.map(p => validEyePoint(p) ? p : null) : eyeHandles(scene.mouthMap);
       if (scene.handles.some(points => points.some(Boolean))) rebuildPhotoLids(scene);
       if (scene.mouthMap) rebuildMouth(scene);
-      if (scene.mouthHandles.some(Boolean) && scene.handles.some(points => points.some(Boolean))) return;
+      if (saved.head) installHeadMap(scene,saved.head);
+      if (scene.headTex && scene.mouthHandles.some(Boolean) && scene.handles.some(points => points.some(Boolean))) return;
     }
   } catch {}
   detectPhotoEyes(scene,'missing');
 }
 function savePhotoEyes(scene) {
   try { localStorage.setItem(EYE_KEY+scene.key,JSON.stringify({ maps:scene.maps, handles:scene.handles,
-    mouthMap:scene.mouthMap, mouthHandles:scene.mouthHandles })); } catch {}
+    mouthMap:scene.mouthMap, mouthHandles:scene.mouthHandles, head:scene.head })); } catch {}
 }
 async function detectPhotoEyes(scene,target = 'eyes') {
   if (!scene || scene.detecting) return;
@@ -2535,7 +2571,7 @@ async function detectPhotoEyes(scene,target = 'eyes') {
       c.width = Math.max(1,Math.round(cw*k)); c.height = Math.max(1,Math.round(ch*k));
       c.getContext('2d').drawImage(scene.src,x,y,cw,ch,0,0,c.width,c.height);
       const p = model.detect(c).faceLandmarks[0];
-      return p?.map(q => [(x+q.x*cw)/w,(y+q.y*ch)/h]);
+      return p?.map(q => [(x+q.x*cw)/w,(y+q.y*ch)/h,q.z*cw/w]);
     };
     let p = detect(0,0,w,h);
     if (!p && rig?.parts.head) {
@@ -2545,7 +2581,8 @@ async function detectPhotoEyes(scene,target = 'eyes') {
       p = detect(x,y,Math.max(1,Math.min(w-x,2*r)),Math.max(1,Math.min(h-y,2*r)));
     }
     if (p) {
-      const maps = EYE_LOOPS.map(([u,l]) => ({ upper:u.map(i => p[i]), lower:l.map(i => p[i]) }));
+      const contour = ([u,l]) => ({ upper:u.map(i => p[i]?.slice(0,2)), lower:l.map(i => p[i]?.slice(0,2)) });
+      const maps = EYE_LOOPS.map(contour);
       if (target !== 'mouth') {
         for (let i=0;i<2;i++) if ((target === 'eyes' || !scene.handles[i].some(Boolean)) && validEyeMap(maps[i]) && photoEyeFrame(maps[i],scene)) {
           scene.maps[i] = maps[i]; scene.handles[i] = eyeHandles(maps[i]);
@@ -2553,12 +2590,16 @@ async function detectPhotoEyes(scene,target = 'eyes') {
         rebuildPhotoLids(scene);
       }
       if (target === 'mouth' || (target === 'missing' && !scene.mouthHandles.some(Boolean))) {
-        const m = { upper:MOUTH_LOOP[0].map(i => p[i]), lower:MOUTH_LOOP[1].map(i => p[i]) };
+        const m = contour(MOUTH_LOOP);
         if (validEyeMap(m) && photoEyeFrame(m,scene,-0.06)) {
           scene.mouthMap = m; scene.mouthHandles = eyeHandles(m); rebuildMouth(scene);
         }
       }
-      if (scene.texture || scene.mouthTex) savePhotoEyes(scene);
+      if (!scene.headTex) {
+        const head = makeHeadMap(p,scene);
+        if (head) installHeadMap(scene,head);
+      }
+      if (scene.texture || scene.mouthTex || scene.headTex) savePhotoEyes(scene);
     }
     if (!scene.texture) scene.status = '目が見つかりません。点を手動で置けます。';
   } catch (e) {
@@ -2567,6 +2608,83 @@ async function detectPhotoEyes(scene,target = 'eyes') {
   } finally {
     scene.detecting = false; updateEyeTools();
   }
+}
+function makeHeadMap(points,scene) {
+  const mesh = points.slice(0,468);
+  if (mesh.length < 468 || !headTriangles.length || !mesh.every(p => p?.length === 3 && p.every(Number.isFinite))) return null;
+  const xs = mesh.map(p => p[0]), ys = mesh.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const w = x1-x0, h = y1-y0;
+  if (w*scene.w < 24 || h*scene.h < 24) return null;
+  // 髪の縁やあご側に余白を設け、周りへ少しずつ変形をつなぐ。
+  const l = clamp(x0-w*0.19,0,1), t = clamp(y0-h*0.30,0,1);
+  const bw = clamp(x1+w*0.19,0,1)-l, bh = clamp(y1+h*0.11,0,1)-t;
+  const box = [l,t,bw,bh], N = HEAD_GRID;
+  const sideDepth = (mesh[234][2]+mesh[454][2])*0.5;
+  const vertices = mesh.map(([x,y,z]) => [((x-l)/bw)*N-0.5,((y-t)/bh)*N-0.5,clamp((sideDepth-z)/bw,-0.38,0.69)]);
+  let surface = new Float32Array(N*N).fill(NaN);
+  for (const [i,j,k] of headTriangles) {
+    const [a,b,c] = [vertices[i],vertices[j],vertices[k]];
+    if (!a || !b || !c) continue;
+    const bx=b[0]-a[0], by=b[1]-a[1], cx=c[0]-a[0], cy=c[1]-a[1], den=bx*cy-by*cx;
+    if (Math.abs(den)<1e-5) continue;
+    const loX=Math.max(0,Math.ceil(Math.min(a[0],b[0],c[0]))), hiX=Math.min(N-1,Math.floor(Math.max(a[0],b[0],c[0])));
+    const loY=Math.max(0,Math.ceil(Math.min(a[1],b[1],c[1]))), hiY=Math.min(N-1,Math.floor(Math.max(a[1],b[1],c[1])));
+    for (let y=loY;y<=hiY;y++) for (let x=loX;x<=hiX;x++) {
+      const px=x-a[0], py=y-a[1], u=(px*cy-py*cx)/den, v=(bx*py-by*px)/den;
+      if (u < -1e-5 || v < -1e-5 || u+v > 1.00001) continue;
+      const z=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]), at=y*N+x;
+      if (!Number.isFinite(surface[at]) || surface[at]<z) surface[at]=z;
+    }
+  }
+  if (surface.filter(Number.isFinite).length < N*N*0.15) return null;
+  // 眼球や口の内側などの小さな隙間は、周りの面から深さを補う。
+  const kernel = [[-1,0],[1,0],[0,-1],[0,1]];
+  for (let pass=0;pass<4;pass++) {
+    const next = surface.slice();
+    for (let y=1;y<N-1;y++) for (let x=1;x<N-1;x++) {
+      const at=y*N+x;
+      if (Number.isFinite(surface[at])) continue;
+      let sum=0,count=0;
+      for (const [dx,dy] of kernel) {
+        const v=surface[at+dy*N+dx];
+        if (Number.isFinite(v)) { sum+=v; count++; }
+      }
+      if (count) next[at]=sum/count;
+    }
+    surface=next;
+  }
+  for (let y=0;y<N;y++) for (let x=0;x<N;x++) {
+    const xx=2*(x+0.5)/N-1, yy=2*(y+0.5)/N-1, at=y*N+x;
+    if (!Number.isFinite(surface[at])) surface[at]=0.17*Math.sqrt(Math.max(0,1-xx*xx-yy*yy));
+  }
+  const bytes = new Uint8Array(N*N);
+  for (let y=0;y<N;y++) for (let x=0;x<N;x++) {
+    const at=y*N+x;
+    let sum=0;
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
+      sum+=surface[clamp(y+dy,0,N-1)*N+clamp(x+dx,0,N-1)]*(2-Math.abs(dx))*(2-Math.abs(dy));
+    }
+    bytes[at]=Math.round(255*clamp((sum/16+0.40)/1.12,0,1));
+  }
+  return { box, grid:btoa(String.fromCharCode(...bytes)) };
+}
+function installHeadMap(scene,map) {
+  if (!Array.isArray(map.box) || map.box.length !== 4 || !map.box.every(v => Number.isFinite(v) && v >= 0 && v <= 1) ||
+      map.box[2] <= 0 || map.box[3] <= 0 || typeof map.grid !== 'string') return;
+  let bytes;
+  try { bytes=atob(map.grid); } catch { return; }
+  const N=HEAD_GRID;
+  if (bytes.length !== N*N) return;
+  const data=new Uint8Array(N*N*4);
+  for (let y=0;y<N;y++) for (let x=0;x<N;x++) {
+    const at=y*N+x, xx=2*(x+0.5)/N-1, yy=2*(y+0.5)/N-1;
+    data[at*4]=bytes.charCodeAt(at);
+    data[at*4+1]=Math.round(255*(1-smoothstep(0.69,0.98,Math.hypot(xx,yy*0.98))));
+    data[at*4+3]=255;
+  }
+  if (scene.headTex) gl.deleteTexture(scene.headTex);
+  scene.head=map; scene.headTex=rawTex(data,N,N); dirty=true;
 }
 function photoEyeFrame(map,scene,minGap = 0.045) {
   if (!map) return null;
