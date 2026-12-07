@@ -111,7 +111,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.14</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.15</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -231,6 +231,8 @@
     <span class="grp">太さ<input type="range" id="cutSize" min="8" max="160" step="1" value="44"></span>
     <button class="btn" id="btnCutUndo">戻す</button>
     <button class="btn" id="btnCutClear">切り抜きをやめる</button>
+    <label class="btn">背景補完画像を開く<input type="file" id="backgroundFile" accept="image/*" class="vh"></label>
+    <label class="grp" id="backgroundUseRow" hidden><input type="checkbox" id="backgroundUse">補完画像を使う</label>
   </div>
 </div>
 
@@ -324,7 +326,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.14';
+const VERSION = '0.9.15';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -422,8 +424,8 @@ const FS = `#version 300 es
 precision highp float;
 in vec2 vBase;
 out vec4 outColor;
-uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge, uLidSkin, uLipCurve, uHeadDepth;
-uniform bool uBonePieces;
+uniform sampler2D uColor, uDepth, uWarp, uFill, uEdge, uBackgroundPlate, uLidSkin, uLipCurve, uHeadDepth;
+uniform bool uBonePieces,uHasBackgroundPlate;
 uniform highp sampler2D uSkinMap;
 uniform vec2 uMapEncoding;
 uniform bool uSampleLids;
@@ -460,7 +462,7 @@ vec2 Wl(vec2 p, int L) {
 // 切り抜きがあるとき uDepth は r=奥行き, g=人物, b=背景の奥行き, a=背景の穴（埋めた色を使う割合）
 float Dl(vec2 p, int L) {
   vec2 q=Wl(p,L);
-  if (L==1 && q.x < -3.0) return -1.0;
+  if (L==1 && (any(lessThan(q,vec2(0.0))) || any(greaterThan(q,vec2(1.0))))) return -1.0;
   vec4 t = textureLod(uDepth,q,0.0);
   if (L == 2) return dv(t.b);
   if (L == 1) return t.g > 0.5 ? dv(t.r) : -1.0;
@@ -706,16 +708,20 @@ void main() {
     }
     c = person;
     if (alpha < 1.0) {
-      // 背景の層（固定）。影は人物の影だけ：人物の後ろは、縁の色を内側へぼかして広げた色で埋め、
-      // 人物の形をぼかした濃さで暗くする（ぼかしは人物の外側へも広がる）
+      // 背景の穴だけを置き換える。影は元の背景の色を暗くする。
       float hB = uDMin; vec2 uvB = b;
       if (uSteps > 0) { hB = march(b, 2, uDMax, uDMin, uSteps); uvB = P(b, hB); }
       vec2 q = Wl(uvB, 2);
       if (uMode == 1) c = vec3(Dl(uvB, 2));
       else {
         vec4 f = textureLod(uFill, q, 0.0);
-        float hole = max(textureLod(uDepth, q, 0.0).a, smoothstep(0.0, 0.5, f.a));
-        c = mix(colorAt(q, gx, gy), f.rgb, hole) * (1.0 - uShadow * f.a);
+        float hole = textureLod(uDepth, q, 0.0).a;
+        vec3 background = colorAt(q,gx,gy);
+        if(hole>0.0){
+          vec3 behind = uHasBackgroundPlate ? textureGrad(uBackgroundPlate,q,gx,gy).rgb : f.rgb;
+          background=mix(background,behind,hole);
+        }
+        c=background*(1.0-uShadow*f.a);
       }
       c = mix(c, person, alpha);
     }
@@ -858,6 +864,7 @@ function uploadColor(src, w, h) {
 // ======================================================================
 let img = null;    // { tex, w, h, src, srcW, srcH, name }
 let depth = null;  // { tex, w, h, small, sw, sh, min, max, label, src }
+let backgroundPlate=null,backgroundRead=0;
 let mode = 0;      // 0: 通常, 1: 深度表示
 let dirty = true;
 
@@ -866,6 +873,8 @@ function setColor(src, w, h, name) {
     if (rigEdit) endRigEdit(true);
     if (maskTimer) saveMask(); if (cutTimer) saveCut();
     dropCut();
+    if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
+    backgroundPlate=null;backgroundRead++;
   }   // 別の画像：前の画像の切り抜きは使わない
   const up = uploadColor(src, w, h);
   if (img) gl.deleteTexture(img.tex);
@@ -1526,6 +1535,9 @@ function draw(dt) {
   gl.uniform1i(u.uBonePieces,pieces ? 1 : 0);
   gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D,pieces ? pieces.visible : flatDepth); gl.uniform1i(u.uSkinMap,8);
   if (pieces) gl.uniform2fv(u.uMapEncoding,pieces.encoding);
+  const plate=lay && backgroundPlate?.use && backgroundPlate;
+  gl.uniform1i(u.uHasBackgroundPlate,plate ? 1 : 0);
+  gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_2D,plate ? plate.tex : flatDepth);gl.uniform1i(u.uBackgroundPlate,9);
   gl.uniform1f(u.uEdgeWidth, lay ? layer.res * S.edgeBlur / 100 : 0);
   gl.uniform1i(u.uWarpOn, warpOn ? 1 : 0); gl.uniform1i(u.uLayers, lay ? 1 : 0); gl.activeTexture(gl.TEXTURE0);
   gl.uniform2f(u.uTexSize, img.w, img.h); gl.uniform1f(u.uShadow, S.shadow);
@@ -2056,6 +2068,7 @@ async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
   if (cut) buildLayers();
   if (mask || cut) { resetPhys(); buildWeights(); }
   motionReady=motionSrc; updateUI();
+  restoreBackgroundPlate(key,motionSrc);
 }
 // 塗る先：「揺れる範囲」か「切り抜き」
 function paintTarget() {
@@ -2260,7 +2273,7 @@ function pushPull(v0, w0, W, H, k) {
 // 人物の層：切り抜き（縁の画素まで含めるよう少し広げる）。
 // 背景の層：人物の後ろの穴は、背景側の縁の色を内側へ広げてぼかし、縁から離れる（中心に近づく）ほど暗くする。奥行きも縁から埋める
 // 輪郭から内側への距離を一度だけ求める。ぼかし幅を動かしても切り抜きや影は作り直さない。
-function edgeTexture(mask, w, h) {
+function edgeDistance(mask, w, h) {
   const d = Uint8Array.from(mask, v => v > 0.5 ? 255 : 0);
   for (const step of [1, -1]) {
     for (let j = 0; j < h; j++) {
@@ -2280,12 +2293,37 @@ function edgeTexture(mask, w, h) {
       }
     }
   }
+  return d;
+}
+function edgeTexture(d,w,h){
   const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
   const alignment = gl.getParameter(gl.UNPACK_ALIGNMENT);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, d);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
   setParams(false); return tex;
+}
+// 人物の縁では内側の深度を使い、前景と背景の間に引き伸ばされた斜面を作らない。
+const depthEdgeOffsets=[];
+for(let y=-4;y<=4;y++)for(let x=-4;x<=4;x++)if(x*x+y*y<=18)depthEdgeOffsets.push([x,y,x*x+y*y]);
+depthEdgeOffsets.sort((a,b)=>a[2]-b[2]);
+function foregroundDepth(depth,mask,fringe,edge,w,h){
+  const result=depth.slice();
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=y*w+x;
+    if(edge[i]>=8 || fringe[i]<=.5)continue;
+    // 輪郭外に1〜3画素分だけ同じ深度を敷き、線形補間による背景の混入も抑える。
+    let near=mask[i]>.5 ? i : -1;
+    for(const [dx,dy] of depthEdgeOffsets){
+      const u=x+dx,v=y+dy;
+      if(u<0 || u>=w || v<0 || v>=h)continue;
+      const j=v*w+u;
+      if(edge[j]>=8){near=j;break;}
+      if(near<0 && edge[j]>0)near=j;
+    }
+    if(near>=0)result[i]=depth[near];
+  }
+  return result;
 }
 function buildLayers() {
   freeLayer(); cutChanged = false;
@@ -2296,17 +2334,8 @@ function buildLayers() {
   if (n < N * 0.002) return;
   const Dr = new Float32Array(N).fill(0.5);
   if (depth) { const d = drawToCanvas(depth.src, W, H).getContext('2d').getImageData(0, 0, W, H).data; for (let i = 0; i < N; i++) Dr[i] = d[i * 4] / 255; }
-  const Fg = dilate(F, W, H, 1);
-  // 人物の縁の奥行き：深度マップの縁は背景側へなだれているので、少し内側の人物の奥行きを縁まで広げる
-  // （縁に深い溝があると、のぞいた時に輪郭がぎざぎざに欠ける）
-  const Fb = new Float32Array(N); for (let i = 0; i < N; i++) Fb[i] = F[i] > 0.5 ? 0 : 1;
-  const notIn = dilate(Fb, W, H, 2), Di = new Float32Array(N);
-  for (let i = 0; i < N; i++) Di[i] = notIn[i] ? 0 : Dr[i] + 1;
-  const DiX = dilate(Di, W, H, 4), Rf = new Float32Array(N);
-  for (let i = 0; i < N; i++) Di[i] = F[i] > 0.5 ? Dr[i] + 1 : 0;
-  const DpX = dilate(Di, W, H, 3);   // 内側がない細い所（リボンの先など）は、近くの人物の画素の奥行き
-  for (let i = 0; i < N; i++) Rf[i] = !notIn[i] ? Dr[i] : DiX[i] > 0 ? DiX[i] - 1 : DpX[i] > 0 ? DpX[i] - 1 : Dr[i];
-  const Fh = dilate(F, W, H, 2);   // 背景の穴（縁の色が混じった画素も含める）
+  const edge=edgeDistance(F,W,H), Fh=dilate(F,W,H,3);
+  const Rf=foregroundDepth(Dr,F,Fh,edge,W,H);
   // 色と奥行きの穴埋めは半分の解像度で
   const fw = Math.max(8, Math.round(W / 2)), fh = Math.max(8, Math.round(H / 2)), fn = fw * fh;
   const hole = new Float32Array(fn), dsm = new Float32Array(fn);
@@ -2337,11 +2366,11 @@ function buildLayers() {
   const tex = new Uint8Array(N * 4); let fMin = 1, fMax = 0;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = y * W + x, wd = hdS[i], bd = Dr[i] * (1 - wd) + bilin(fillD, fw, fh, 1, 0, (x - 0.5) / 2, (y - 0.5) / 2) * wd;
-    tex[i * 4] = Math.round(Rf[i] * 255); tex[i * 4 + 1] = Math.round(Fg[i] * 255);
+    tex[i * 4] = Math.round(Rf[i] * 255); tex[i * 4 + 1] = Math.round(F[i] * 255);
     tex[i * 4 + 2] = Math.round(clamp(bd, 0, 1) * 255); tex[i * 4 + 3] = Math.round(smoothstep(0.15, 0.6, Fh[i]) * 255);
-    if (Fg[i] > 0.5) { fMax = Math.max(fMax, Rf[i]); if (!notIn[i]) fMin = Math.min(fMin, Rf[i]); }   // 細い毛先などは最も奥の目安に入れない
+    if (F[i] > 0.5) { fMax = Math.max(fMax, Rf[i]); fMin = Math.min(fMin, Rf[i]); }   // 細い毛先などは最も奥の目安に入れない
   }
-  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), edge: edgeTexture(Fg, W, H), fillData: fill, hole, fw, fh, res: Math.max(W, H), fMin, fMax,
+  layer = { tex: rawTex(tex, W, H), fill: rawTex(fill, fw, fh), edge: edgeTexture(edge,W,H), fillData: fill, hole, fw, fh, res: Math.max(W, H), fMin, fMax,
     ver: (buildLayers.ver = (buildLayers.ver || 0) + 1), ms: Math.round(performance.now() - t0), area: n / N };
   dirty = true;
 }
@@ -4229,6 +4258,7 @@ function updateRigBar() {
   $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? (arrowPreviewing ? '再生中に動点を選び、速さや開始の遅れを調整できます。動き出す順番は「先頭から再生」で確認できます。' : '人物の上で矢印を引くか、始点と終点をタップします。「プレビュー再生」で動きを見ながら調整できます。') : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? $('#headPointMode').value==='face' ? '金色の点を両目の中心・鼻先・両耳の付け根・口の中心に合わせます。左右は画面上の向きです。' : '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '自動検出を待つか、範囲を作って顔の位置に合わせてください。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
     : editMode === 'eyes' ? '頭の骨格から両目と口を一括配置できます。ピンチで拡大し、ずれた点をドラッグします。'
     : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '人物の上をタップしてピンを置き、ドラッグして位置を調整します。既存のピンをタップすると固定方法を変更できます。' : rig ? HINT.bone : HINT.bone0;
+  syncBackgroundPlate();
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth; syncFine('cutThr');
 }
@@ -4293,6 +4323,57 @@ async function rememberDepth(key,blob) {
   if (!db) return;
   try { db.transaction('depth','readwrite').objectStore('depth').put(blob,key); } catch {}
 }
+function syncBackgroundPlate(){
+  $('#backgroundUseRow').hidden=!backgroundPlate;
+  $('#backgroundUse').checked=!!backgroundPlate?.use;
+}
+function setBackgroundPlate(d,key,use){
+  const scale=Math.min(1,2048/Math.max(d.w,d.h));
+  const source=scale<1 ? drawToCanvas(d.src,Math.max(1,Math.round(d.w*scale)),Math.max(1,Math.round(d.h*scale))) : d.src;
+  const tex=makeTex(source,{mip:true});
+  if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
+  backgroundPlate={tex,key,use};syncBackgroundPlate();dirty=true;
+}
+async function restoreBackgroundPlate(key,src){
+  const read=backgroundRead;
+  try{
+    const db=await depthStore();
+    if(!db || img?.src!==src || backgroundPlate || read!==backgroundRead)return;
+    const blob=await new Promise((resolve,reject)=>{
+      const req=db.transaction('depth').objectStore('depth').get('background:'+key);
+      req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    if(!blob || img?.src!==src || backgroundPlate || read!==backgroundRead)return;
+    const d=await decodeFile(blob);
+    if(img?.src===src && !backgroundPlate && read===backgroundRead)
+      setBackgroundPlate(d,key,localStorage.getItem('nozoki.bg.use.'+key)!=='off');
+  }catch{}
+}
+$('#backgroundFile').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(!file || !img)return;
+  const src=img.src,key=imgKey,read=++backgroundRead;
+  try{
+    const d=await decodeFile(file);
+    if(img?.src!==src || key!==imgKey || read!==backgroundRead)return;
+    if(Math.abs(d.w*img.srcH/(d.h*img.srcW)-1)>.01){
+      toast('元画像と同じ縦横比の補完画像を選んでください。');return;
+    }
+    setBackgroundPlate(d,key,true);
+    try{localStorage.setItem('nozoki.bg.use.'+key,'on');}catch{}
+    const db=await depthStore();
+    if(!db){toast('補完画像を端末に保存できませんでした。');return;}
+    const tx=db.transaction('depth','readwrite');
+    tx.onerror=()=>toast('補完画像を端末に保存できませんでした。');
+    tx.objectStore('depth').put(file,'background:'+key);
+  }catch{toast('背景補完画像を読み込めませんでした。');}
+};
+$('#backgroundUse').onchange=e=>{
+  if(!backgroundPlate)return;
+  backgroundPlate.use=e.target.checked;
+  try{localStorage.setItem('nozoki.bg.use.'+backgroundPlate.key,e.target.checked?'on':'off');}catch{}
+  dirty=true;
+};
 async function restoreDepth(key,src) {
   try {
     const db = await depthStore();
