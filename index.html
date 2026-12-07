@@ -111,7 +111,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.15</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.16</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -231,6 +231,8 @@
     <span class="grp">太さ<input type="range" id="cutSize" min="8" max="160" step="1" value="44"></span>
     <button class="btn" id="btnCutUndo">戻す</button>
     <button class="btn" id="btnCutClear">切り抜きをやめる</button>
+    <button class="btn" id="backgroundAI">AIで背景を補完</button>
+    <output id="backgroundStatus" role="status"></output>
     <label class="btn">背景補完画像を開く<input type="file" id="backgroundFile" accept="image/*" class="vh"></label>
     <label class="grp" id="backgroundUseRow" hidden><input type="checkbox" id="backgroundUse">補完画像を使う</label>
   </div>
@@ -240,6 +242,7 @@
   <h2>設定 <button class="btn" id="btnClose">閉じる</button></h2>
   <button class="btn" id="btnShowSetup">画像の初期設定</button>
   <label class="chk"><input type="checkbox" data-k="setupOnOpen">新しい画像で初期設定を開く</label>
+  <label class="chk"><input type="checkbox" data-k="autoBackground">切り抜き確定後に背景を自動でAI補完（初回モデル約28 MB）</label>
 
   <h3>見え方</h3>
   <div class="field"><div class="lab"><span>立体感（手前と奥のずれ）</span><output></output></div>
@@ -326,7 +329,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.15';
+const VERSION = '0.9.16';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -346,7 +349,7 @@ const DEFAULTS = {
   parallax: 1.0, pan: 1.2, perspective: 1.5, range: 15, focalAuto: true, focal: 0.6,
   autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
-  estBackend: 'auto', estRes: 518, hud: false,
+  estBackend: 'auto', estRes: 518, hud: false, autoBackground: true,
   breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true, headYaw: 10, headPitch: 7,
   eyeTravel: 8, puppetDrag: true, pullReach: 1, releaseSway: 50,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
@@ -382,6 +385,7 @@ function bindSettings() {
   document.body.classList.toggle('hud', S.hud);
 }
 function onSettingChanged(k) {
+  if(k==='autoBackground' && img && motionReady===img.src) restoreBackgroundPlate(imgKey,img.src);
   if (k === 'hud') document.body.classList.toggle('hud', S.hud);
   if (k === 'renderScale') resize();
   if (k === 'maxSide' && img) setColor(img.src, img.srcW, img.srcH, img.name);
@@ -874,7 +878,7 @@ function setColor(src, w, h, name) {
     if (maskTimer) saveMask(); if (cutTimer) saveCut();
     dropCut();
     if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
-    backgroundPlate=null;backgroundRead++;
+    backgroundPlate=null;cancelBackground();
   }   // 別の画像：前の画像の切り抜きは使わない
   const up = uploadColor(src, w, h);
   if (img) gl.deleteTexture(img.tex);
@@ -2035,7 +2039,7 @@ function saveCanvasMask(prefix, m) {
 function saveMask() { clearTimeout(maskTimer); maskTimer=0; saveCanvasMask(MKEY, mask); }
 function saveCut() { clearTimeout(cutTimer); cutTimer=0; saveCanvasMask(CKEY, cut); }
 const saveMaskSoon = () => { clearTimeout(maskTimer); maskTimer = setTimeout(saveMask, 700); };
-const saveCutSoon = () => { cutChanged = true; clearTimeout(cutTimer); cutTimer = setTimeout(saveCut, 700); };
+const saveCutSoon = () => { cutChanged = true; cancelBackground(); clearTimeout(cutTimer); cutTimer = setTimeout(saveCut, 700); };
 // 戻り値：保存なし → undefined、消した → null
 async function loadCanvasMask(prefix, key, L) {
   let s = null; try { s = localStorage.getItem(prefix + key); } catch {}
@@ -2326,7 +2330,7 @@ function foregroundDepth(depth,mask,fringe,edge,w,h){
   return result;
 }
 function buildLayers() {
-  freeLayer(); cutChanged = false;
+  freeLayer();
   if (!img || !cut) return;
   const t0 = performance.now(), W = cut.w, H = cut.h, N = W * H;
   const ca = cut.ctx.getImageData(0, 0, W, H).data, F = new Float32Array(N);
@@ -4290,7 +4294,7 @@ function endRigEdit(apply = true) {
   const p = editPrev || { zoom: 1, ax: 0.5, ay: 0.5 }; editPrev = null;
   if (apply) {
     saveRig(); saveMask(); saveCut();
-    if (cutChanged) buildLayers();
+    if (cutChanged) { buildLayers(); cutChanged=false; restoreBackgroundPlate(imgKey,img.src); }
     if (!S.rigOn && (rig || mask)) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
     resetPhys(); buildWeights();
     const [ax, ay] = clampCenter(p.ax, p.ay, p.zoom); animateTo(p.zoom, ax, ay);
@@ -4323,36 +4327,175 @@ async function rememberDepth(key,blob) {
   if (!db) return;
   try { db.transaction('depth','readwrite').objectStore('depth').put(blob,key); } catch {}
 }
+// 写真やマスクは端末内の専用ワーカーにだけ渡す。推論が終わったらワーカーごとメモリを返す。
+const backgroundRuntime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+const backgroundModel='https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx';
+let backgroundJob=null;
+function cancelBackground(){
+  backgroundRead++;
+  backgroundJob?.abort();
+  $('#backgroundStatus').textContent='';
+}
 function syncBackgroundPlate(){
   $('#backgroundUseRow').hidden=!backgroundPlate;
   $('#backgroundUse').checked=!!backgroundPlate?.use;
+  $('#backgroundAI').disabled=!cut || !!backgroundJob;
 }
-function setBackgroundPlate(d,key,use){
+function setBackgroundPlate(d,key,use,signature=null){
   const scale=Math.min(1,2048/Math.max(d.w,d.h));
   const source=scale<1 ? drawToCanvas(d.src,Math.max(1,Math.round(d.w*scale)),Math.max(1,Math.round(d.h*scale))) : d.src;
   const tex=makeTex(source,{mip:true});
   if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
-  backgroundPlate={tex,key,use};syncBackgroundPlate();dirty=true;
+  backgroundPlate={tex,key,use,signature};syncBackgroundPlate();dirty=true;
 }
-async function restoreBackgroundPlate(key,src){
-  const read=backgroundRead;
-  try{
+async function readBackground(key){
+  try {
     const db=await depthStore();
-    if(!db || img?.src!==src || backgroundPlate || read!==backgroundRead)return;
-    const blob=await new Promise((resolve,reject)=>{
-      const req=db.transaction('depth').objectStore('depth').get('background:'+key);
+    if(db)return await new Promise((resolve,reject)=>{
+      const req=db.transaction('depth').objectStore('depth').get(key);
       req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
     });
-    if(!blob || img?.src!==src || backgroundPlate || read!==backgroundRead)return;
-    const d=await decodeFile(blob);
-    if(img?.src===src && !backgroundPlate && read===backgroundRead)
-      setBackgroundPlate(d,key,localStorage.getItem('nozoki.bg.use.'+key)!=='off');
   }catch{}
 }
+async function writeBackground(key,value){
+  const db=await depthStore();
+  if(!db)throw Error('保存領域が開けません');
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('depth','readwrite');
+    tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error);
+    tx.objectStore('depth').put(value,key);
+  });
+}
+function backgroundPreference(key,name){
+  try{return localStorage.getItem('nozoki.bg.'+name+'.'+key);}catch{return null;}
+}
+function saveBackgroundPreference(key,name,value){
+  try{localStorage.setItem('nozoki.bg.'+name+'.'+key,value);}catch{}
+}
+async function backgroundInput(){
+  // 人物の縁の混色も穴に含める。元の縦横比を保ち、端末の作業メモリに上限を設ける。
+  const scale=Math.min(1,768/Math.max(img.srcW,img.srcH));
+  const w=Math.max(1,Math.round(img.srcW*scale)),h=Math.max(1,Math.round(img.srcH*scale));
+  const pixels=drawToCanvas(cut.cv,w,h).getContext('2d').getImageData(0,0,w,h).data;
+  const body=new Uint8Array(w*h);
+  for(let i=0;i<body.length;i++)body[i]=pixels[4*i+3]>24 ? 1 : 0;
+  const expanded=dilate(body,w,h,Math.max(2,Math.ceil(5*Math.max(w,h)/1024)));
+  const mask=Uint8Array.from(expanded,p=>p ? 0 : 255);
+  if(!mask.includes(0) || !mask.includes(255))throw Error('人物と周りの背景が両方残るよう、切り抜きを調整してください。');
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',mask));
+  const signature='mi2-'+w+'x'+h+'-'+Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
+  return {w,h,mask,signature};
+}
+async function backgroundWorker(event){
+  const {model,runtime,w,h,pixels,mask}=event.data;
+  try{
+    const ort=await import(runtime+'ort.wasm.min.mjs');
+    ort.env.wasm.wasmPaths=runtime;
+    ort.env.wasm.numThreads=1;
+    let cache,response;
+    try{cache=await caches.open('nozomi-ai-weights-v1');response=await cache.match(model);}catch{}
+    if(!response){
+      self.postMessage({status:'背景AIを読み込み中（モデル約28 MB）…'});
+      response=await fetch(model,{credentials:'omit'});
+      if(!response.ok)throw Error('モデルを取得できません');
+      if(cache){try{await cache.put(model,response.clone());}catch{}}
+    }
+    self.postMessage({status:'人物の後ろの背景を生成中…'});
+    const session=await ort.InferenceSession.create(await response.arrayBuffer(),{executionProviders:['wasm']});
+    const n=w*h,rgb=new Uint8Array(3*n);
+    for(let i=0;i<n;i++)for(let c=0;c<3;c++)rgb[c*n+i]=pixels[i*4+c];
+    const output=await session.run({image:new ort.Tensor('uint8',rgb,[1,3,h,w]),mask:new ort.Tensor('uint8',mask,[1,1,h,w])});
+    const result=output[session.outputNames[0]];
+    if(result.type!=='uint8' || result.dims.join(',')!==[1,3,h,w].join(','))throw Error('補完画像の形式が違います');
+    for(let i=0;i<n;i++)if(!mask[i])for(let c=0;c<3;c++)pixels[4*i+c]=result.data[c*n+i];
+    self.postMessage({pixels},[pixels.buffer]);
+  }catch(error){self.postMessage({error:String(error.message || error)});}
+}
+function runBackground(input,src,status){
+  const {w,h,mask}=input;
+  const pixels=drawToCanvas(src,w,h).getContext('2d').getImageData(0,0,w,h).data;
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(new Blob(['self.onmessage='+backgroundWorker.toString()],{type:'text/javascript'}));
+    let worker;
+    try{worker=new Worker(url,{type:'module'});}catch(e){URL.revokeObjectURL(url);throw e;}
+    const finish=()=>{worker.terminate();URL.revokeObjectURL(url);backgroundJob=null;syncBackgroundPlate();};
+    backgroundJob={abort(){finish();reject(new Error('中断'));}};
+    syncBackgroundPlate();
+    worker.onmessage=({data})=>{
+      if(data.status){status(data.status);return;}
+      finish();
+      if(data.pixels)resolve(data.pixels);else reject(Error(data.error));
+    };
+    worker.onerror=e=>{finish();reject(Error(e.message));};
+    try{worker.postMessage({runtime:backgroundRuntime,model:backgroundModel,w,h,mask,pixels},[mask.buffer,pixels.buffer]);}
+    catch(e){finish();reject(e);}
+  });
+}
+async function restoreBackgroundPlate(key,src,explicit=false){
+  cancelBackground();
+  const read=backgroundRead;
+  const current=()=>img?.src===src && imgKey===key && read===backgroundRead;
+  const status=t=>{if(current())$('#backgroundStatus').textContent=t;};
+  const use=explicit || backgroundPreference(key,'use')!=='off';
+  try{
+    if(!explicit && backgroundPreference(key,'source')!=='ai'){
+      const manual=await readBackground('background:'+key);
+      if(!current())return;
+      if(manual){
+        const d=await decodeFile(manual);
+        if(current()){setBackgroundPlate(d,key,use);status('読み込んだ補完画像');}
+        return;
+      }
+    }
+    if(!current() || !cut || !layer)return;
+    const input=await backgroundInput();
+    if(!current())return;
+    if(backgroundPlate?.signature && backgroundPlate.signature!==input.signature){
+      gl.deleteTexture(backgroundPlate.tex);backgroundPlate=null;dirty=true;syncBackgroundPlate();
+    }
+    const stored=await readBackground('background-ai:'+key);
+    if(!current())return;
+    if(stored?.signature===input.signature){
+      const d=await decodeFile(stored.blob);
+      if(!current())return;
+      setBackgroundPlate(d,key,use,input.signature);status('保存済みのAI背景');
+    }else{
+      if(!explicit && (!S.autoBackground || !use))return;
+      status('背景AIを準備中…');toast('人物の後ろの背景を補完します。閲覧は続けられます。');
+      const pixels=await runBackground(input,src,status);
+      if(!current())return;
+      const cv=document.createElement('canvas');cv.width=input.w;cv.height=input.h;
+      cv.getContext('2d').putImageData(new ImageData(pixels,input.w,input.h),0,0);
+      setBackgroundPlate({src:cv,w:cv.width,h:cv.height},key,use,input.signature);
+      status('背景を保存中…');
+      const blob=await new Promise(resolve=>cv.toBlob(resolve,'image/png'));
+      if(!current())return;
+      try{
+        if(!blob)throw Error();
+        await writeBackground('background-ai:'+key,{signature:input.signature,blob});
+        if(current()){status('AI背景を保存しました');toast('この写真の背景を補完し、端末に保存しました。');}
+      }catch{if(current()){status('表示中・端末に保存できませんでした');toast('背景を表示しました。保存用の空き容量を確認してください。');}}
+    }
+    if(current() && explicit){saveBackgroundPreference(key,'source','ai');saveBackgroundPreference(key,'use','on');}
+  }catch(error){
+    if(current()){
+      console.warn('背景のAI補完',error);
+      const msg=error.message?.startsWith('人物と周り') ? error.message : 'AI補完できませんでした。通信や空きメモリを確認し、「AIで背景を補完」で再試行できます。';
+      status(msg);toast(msg,4500);
+    }
+  }
+}
+$('#backgroundAI').onclick=()=>{
+  if(!cut || !img)return;
+  if(cutChanged){buildLayers();cutChanged=false;}
+  if(!layer){toast('人物の範囲を先に切り抜いてください。');return;}
+  restoreBackgroundPlate(imgKey,img.src,true);
+};
 $('#backgroundFile').onchange=async e=>{
   const file=e.target.files[0];e.target.value='';
   if(!file || !img)return;
-  const src=img.src,key=imgKey,read=++backgroundRead;
+  cancelBackground();
+  const src=img.src,key=imgKey,read=backgroundRead;
   try{
     const d=await decodeFile(file);
     if(img?.src!==src || key!==imgKey || read!==backgroundRead)return;
@@ -4360,16 +4503,17 @@ $('#backgroundFile').onchange=async e=>{
       toast('元画像と同じ縦横比の補完画像を選んでください。');return;
     }
     setBackgroundPlate(d,key,true);
-    try{localStorage.setItem('nozoki.bg.use.'+key,'on');}catch{}
-    const db=await depthStore();
-    if(!db){toast('補完画像を端末に保存できませんでした。');return;}
-    const tx=db.transaction('depth','readwrite');
-    tx.onerror=()=>toast('補完画像を端末に保存できませんでした。');
-    tx.objectStore('depth').put(file,'background:'+key);
+    saveBackgroundPreference(key,'use','on');
+    try{
+      await writeBackground('background:'+key,file);
+      saveBackgroundPreference(key,'source','file');
+      if(read===backgroundRead)$('#backgroundStatus').textContent='読み込んだ補完画像を保存しました';
+    }catch{if(read===backgroundRead)toast('補完画像を端末に保存できませんでした。');}
   }catch{toast('背景補完画像を読み込めませんでした。');}
 };
 $('#backgroundUse').onchange=e=>{
   if(!backgroundPlate)return;
+  cancelBackground();
   backgroundPlate.use=e.target.checked;
   try{localStorage.setItem('nozoki.bg.use.'+backgroundPlate.key,e.target.checked?'on':'off');}catch{}
   dirty=true;
