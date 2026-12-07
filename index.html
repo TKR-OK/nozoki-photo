@@ -111,7 +111,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.13</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.14</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -171,6 +171,9 @@
     <label class="grp">開始の遅れ<input type="range" id="arrowDelay" min="0" max="5" step="0.05" value="0"><output id="arrowDelayOut"></output></label>
     <label class="grp">パターン<select id="arrowPattern"><option value="smooth">なめらか</option><option value="even">一定</option><option value="pulse">間をおく</option></select></label>
     <button class="btn" id="arrowRemove">選んだ動点を外す</button>
+    <button class="btn" id="arrowPreview" aria-pressed="false">プレビュー再生</button>
+    <button class="btn" id="arrowRestart">先頭から再生</button>
+    <output id="arrowClock" hidden></output>
     <label class="grp"><input type="checkbox" id="arrowPlay" checked>閲覧中に再生</label>
   </div>
   <div class="row" id="headTools" hidden>
@@ -191,6 +194,11 @@
     </span>
     <label id="boneChoice">使う骨（画面の左右） <select id="boneSelect"></select> <input type="checkbox" id="boneEnabled">有効</label>
     <button class="btn" id="btnRigClear">骨格を外す</button>
+  </div>
+  <div class="row" id="pinTools" hidden>
+    <label class="grp">固定方法<select id="pinMode"><option value="position">位置のみ</option><option value="full">完全固定</option></select></label>
+    <button class="btn" id="pinAdd">新しく置く</button>
+    <button class="btn" id="pinRemove">選んだピンを外す</button>
   </div>
   <div class="row" id="softTools" hidden>
     <span class="grp">柔らかさ<b id="softName"></b><input type="range" id="softVal" min="0" max="3" step="0.1" value="1"><output id="softOut"></output></span>
@@ -316,7 +324,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.13';
+const VERSION = '0.9.14';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -743,6 +751,10 @@ layout(location=1) in vec4 aBones;
 layout(location=2) in vec4 aWeights;
 uniform highp sampler2D uBaseWarp;
 uniform vec3 uX[10],uY[10];
+uniform int uPinCount;
+uniform float uPinAspect;
+uniform vec4 uPins[12];
+uniform vec3 uPinCorrection[12];
 out vec2 vSource;
 void main() {
   vec2 base=aPos;
@@ -752,6 +764,16 @@ void main() {
     int b=int(aBones[i]);
     dest+=aWeights[i]*vec2(dot(uX[b],q),dot(uY[b],q));
   }
+  // 位置ピンは周囲から平行移動分だけ引く。完全固定ではピン周囲の回転も止める。
+  vec2 correction=vec2(0.0);float total=0.0;
+  for(int i=0;i<uPinCount;i++){
+    vec4 pin=uPins[i];
+    float d=length((aPos-pin.xy)*vec2(uPinAspect,1.0));
+    float w=1.0-smoothstep(pin.z,pin.w,d);
+    correction+=w*mix(uPinCorrection[i].xy,aPos-dest,uPinCorrection[i].z);
+    total+=w;
+  }
+  dest+=correction/max(1.0,total);
   vSource=aPos;
   gl_Position=vec4(dest*2.0-1.0,0.0,1.0);
 }`;
@@ -1452,7 +1474,7 @@ function draw(dt) {
     const spanPx = Math.hypot(qx, qy) * shiftCss * DPR * (dMax - dMin);
     steps = spanPx < 0.3 ? 0 : clamp(Math.ceil(spanPx / 2), 6, 64);
   }
-  const warpOn = !!(rigW && warpTex && S.rigOn && !rigEdit && phys.active);
+  const warpOn = !!(rigW && warpTex && phys.active && (arrowPreviewing || (!rigEdit && S.rigOn)));
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
   const photo = photoEyeScene?.src === img.src ? photoEyeScene : null;
@@ -1500,7 +1522,7 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, photoBlink ? photo.texture : sample && sampleLidTex ? sampleLidTex : flatDepth); gl.uniform1i(u.uLidSkin, 5);
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, mouth ? photo.mouthTex : flatDepth); gl.uniform1i(u.uLipCurve, 6);
   gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, yaw || pitch ? head.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
-  const pieces=warpOn && pull && lay && rigW.pieces?.valid && rigW.pieces;
+  const pieces=warpOn && (pull || rigW.pieces?.pins.length) && lay && rigW.pieces?.valid && rigW.pieces;
   gl.uniform1i(u.uBonePieces,pieces ? 1 : 0);
   gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D,pieces ? pieces.visible : flatDepth); gl.uniform1i(u.uSkinMap,8);
   if (pieces) gl.uniform2fv(u.uMapEncoding,pieces.encoding);
@@ -1601,16 +1623,13 @@ canvas.addEventListener('pointerdown', (e) => {
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
   if (rigEdit && ptrs.size === 1) {
     const dragImage = e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey);
-    if(editMode==='arrows' && !dragImage && startArrow(e.clientX,e.clientY))return;
+    if(editMode==='bone' && pinEditing && rig && cut && !dragImage){startAnchor(e.clientX,e.clientY);return;}
+    if(editMode==='arrows' && !arrowPreviewing && !dragImage && startArrow(e.clientX,e.clientY))return;
     if(editMode==='head' && !dragImage && startWire(e.clientX,e.clientY))return;
     if ((editMode === 'eyes' || editMode === 'mouth') && !dragImage && beginEyePoint(e.clientX,e.clientY)) return;
     if ((editMode === 'paint' || editMode === 'cut') && !dragImage) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
     if (n) {
-      if (pinEditing && !dragImage) {
-        g = {type:'pin',name:n,sx:e.clientX,sy:e.clientY};
-        return;
-      }
       const [jx, jy] = jointScreen(n); g = { type: 'joint', name: n, ox: jx - e.clientX, oy: jy - e.clientY, moved: true };
       selBone = boneOfJoint(n); updateRigBar(); return;
     }
@@ -1640,6 +1659,7 @@ canvas.addEventListener('pointermove', (e) => {
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (g?.type === 'paint' && ptrs.size === 1) {
     movePaint(e.clientX, e.clientY);
+  } else if(g?.type==='anchor' && ptrs.size===1){moveAnchor(e.clientX,e.clientY);
   } else if(g?.type==='arrow' && ptrs.size===1){moveArrow(e.clientX,e.clientY);
   } else if(g?.type==='wire' && ptrs.size===1){moveWire(e.clientX,e.clientY);
   } else if (g?.type === 'eye' && ptrs.size === 1) {
@@ -1684,11 +1704,7 @@ function pointerEnd(e) {
   if (g?.type === 'joint') saveRig();
   if (g?.type === 'eye') commitEyePoint();
   if (g?.type === 'paint') endPaint(false);
-  if (e.type === 'pointerup' && g?.type === 'pin' && rig && Math.hypot(e.clientX-g.sx,e.clientY-g.sy)<12) {
-    const pins = new Set(rig.pins || []);
-    if (pins.has(g.name)) pins.delete(g.name); else pins.add(g.name);
-    rig.pins=[...pins]; saveRig(); updateRigBar();
-  }
+  if(g?.type==='anchor' && e.type==='pointerup')finishAnchor(e.clientX,e.clientY);
   if (e.type === 'pointerup' && (g?.type === 'pan' || g?.type === 'grab') && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
   if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: 0, moved: true }; }
   else if (ptrs.size === 0) g = null;
@@ -1914,10 +1930,20 @@ function keepSoft(r) {
   for(const k of Object.keys(pullDefaults)) if(r && rig && r[k]==null) r[k]=rigValue(k);
   if(r && !r.disabledBones && rig?.disabledBones) r.disabledBones=[...rig.disabledBones];
   if (r && !r.soft && rig?.soft) r.soft = { ...rig.soft };
-  if (r && !r.pins && rig?.pins) r.pins = [...rig.pins];
+  if(r && r.anchors==null && !r.pins){
+    if(rig?.anchors)r.anchors=structuredClone(rig.anchors);
+    else if(rig?.pins)r.pins=[...rig.pins];
+  }
   return r;
 }
-let pinEditing = false, pull = null;
+const MAX_PINS=12;
+let pinEditing=false, pinSelected=-1, pull=null;
+function pinsFor(r){
+  if(!r)return [];
+  if(Array.isArray(r.anchors))return r.anchors.filter(p=>arrowUV(p?.uv)).slice(0,MAX_PINS);
+  return (r.pins || []).filter(n=>JN.includes(n) && arrowUV(r.j[n])).slice(0,MAX_PINS)
+    .map(n=>({uv:[...r.j[n]],mode:'position',joint:n}));
+}
 let selBone = 'neck';
 let rig = null, rigW = null, rigEdit = false, editMode = 'bone', imgKey = '', warpTex = null, warpSize = '';
 const phys = { th: new Float64Array(NB), om: new Float64Array(NB), al: new Float64Array(NB), last: new Float64Array(NB), t: 0, breathPhase: 0, breath: 0, lastBreath: 0,
@@ -2487,18 +2513,7 @@ function buildWeights() {
   for (const c of comps) { let s = 0; if (cg) for (const cell of c.core) s += cg[cell]; c.onFg = !cg || s / c.core.length > 0.5; }
   rigW = { GW, GH, N, idx, wt, asp, g: geo, comps, A: new Float64Array(NB * 6), fx: new Float32Array(N), fy: new Float32Array(N),
     bx: new Float32Array(N), by: new Float32Array(N), out: new Float32Array(N * 4) };
-  const pins = JN.filter(n=>rig?.pins?.includes(n) && jointOn(n));
-  if (pins.length) {
-    // ピンを囲む格子ごと固定して、補間しても関節の中心がずれないようにする。
-    const cell=Math.hypot(asp/GW,1/GH), radius=Math.max(cell*4,dist2(geo.P.neck,geo.P.pelvis)*0.46);
-    rigW.free = new Float32Array(N);
-    for (let i=0;i<N;i++) {
-      const x=(i%GW+0.5)*asp/GW, y=(Math.floor(i/GW)+0.5)/GH;
-      let distance=Infinity;
-      for (const n of pins) distance=Math.min(distance,Math.hypot(x-geo.P[n][0],y-geo.P[n][1]));
-      rigW.free[i]=smoothstep(cell,radius,distance);
-    }
-  }
+  rigW.hasPins=!!(rig && cut && pinsFor(rig).length);
   const k = `${GW}x${GH}`;
   if (!warpTex || warpSize !== k) {
     if (warpTex) gl.deleteTexture(warpTex);
@@ -2545,11 +2560,11 @@ function boneAffines(W,dragAngles=pull?.angles) {
   }
   if(!dragAngles || !pull)return;
   const offset=dragAngles===pull.targets ? pull.shiftGoal : pull.shift;
-  if(!offset[0] && !offset[1] && !rig.pins?.length)return;
+  const legPins=W.pieces?.legPins || [];
+  if(!offset[0] && !offset[1] && !legPins.length)return;
   for(let b=0;b<NB;b++){A[6*b+4]+=offset[0];A[6*b+5]+=offset[1];}
-  for(const side of ['A','B']){
-    if(!rig.pins?.includes('foot'+side) || !jointOn('foot'+side))continue;
-    const thigh=side==='A'?6:8, H=P['hip'+side], K=P['knee'+side], F=P['foot'+side];
+  for(const {bone,point} of legPins){
+    const side=bone===7?'A':'B',thigh=bone-1,H=P['hip'+side],K=P['knee'+side],F=point;
     const hip=bonePoint(W,0,H), x=F[0]-hip[0], y=F[1]-hip[1], d=Math.hypot(x,y);
     const a=dist2(H,K), b=dist2(K,F);
     if(Math.min(d,a,b)<1e-5)continue;
@@ -2666,6 +2681,14 @@ function makeBonePieces(W) {
   }
   const order=[6,7,8,9,0,1,2,3,4,5];
   const elements=new Uint16Array(order.flatMap(b=>groups[b]));
+  const pins=surfacePins(W,ids,w,h,verts,cols,rows);
+  const legPins=[7,9].flatMap(bone=>{
+    if(!boneOn(rig,bone) || !boneOn(rig,bone-1))return [];
+    const knee=W.g.P[BONES[bone].a];
+    const candidates=pins.filter(pin=>pin.bone===bone && pin.mode!=='full' && dist2(pin.point,knee)>.025);
+    candidates.sort((a,b)=>dist2(b.point,knee)-dist2(a.point,knee));
+    return candidates.slice(0,1);
+  });
   const mesh=gl.createVertexArray(), vertices=gl.createBuffer(), indices=gl.createBuffer();
   gl.bindVertexArray(mesh);
   gl.bindBuffer(gl.ARRAY_BUFFER,vertices); gl.bufferData(gl.ARRAY_BUFFER,verts,gl.STATIC_DRAW);
@@ -2687,7 +2710,48 @@ function makeBonePieces(W) {
   if (!floating) gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB10_A2,cut.w,cut.h,0,gl.RGBA,gl.UNSIGNED_INT_2_10_10_10_REV,null);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   return {visible,fb,vao:mesh,vertices,indices,count:elements.length,encoding:new Float32Array(floating ? [0,1] : [0.5,2]),
-    ids,w,h,base:new Float64Array(NB*6),x:new Float32Array(NB*3),y:new Float32Array(NB*3)};
+    ids,w,h,pins,legPins,pinUniform:new Float32Array(MAX_PINS*4),pinCorrection:new Float32Array(MAX_PINS*3),base:new Float64Array(NB*6),x:new Float32Array(NB*3),y:new Float32Array(NB*3)};
+}
+function surfacePins(W,ids,w,h,verts,cols,rows){
+  const pins=pinsFor(rig).filter(pin=>pin.joint ? jointOn(pin.joint) : pointOnSubject(pin.uv)).map(pin=>{
+    const [u,v]=pin.uv, gx=u*(cols-1),gy=v*(rows-1),x=Math.min(cols-2,Math.floor(gx)),y=Math.min(rows-2,Math.floor(gy));
+    const f=gx-x,t=gy-y,k=y*cols+x;
+    // 同じ三角形の3点でGPUと同じ位置を求める。
+    const face=f+t<=1 ? [[k,1-f-t],[k+1,f],[k+cols,t]] :
+      [[k+1,1-t],[k+cols+1,f+t-1],[k+cols,1-f]];
+    const vertices=face.map(([i,weight])=>({weight,data:verts.slice(i*10,(i+1)*10)}));
+    let bone=ids[Math.min(h-1,Math.floor(v*h))*w+Math.min(w-1,Math.floor(u*w))];
+    if(pin.joint==='footA')bone=7;
+    if(pin.joint==='footB')bone=9;
+    return {...pin,point:[u*W.asp,v],bone,vertices};
+  });
+  const cell=Math.hypot(W.asp/(cols-1),1/(rows-1));
+  for(const pin of pins){
+    const neighbor=Math.min(...pins.filter(p=>p!==pin).map(p=>dist2(p.point,pin.point)));
+    const preferred=pin.mode==='full'?Math.max(cell,.018):cell;
+    pin.core=Math.max(cell,Math.min(preferred,neighbor*.44));
+    pin.radius=Math.max(pin.core+.002,Math.min(Math.max(.055,W.g.T*.43),neighbor*.55));
+  }
+  return pins;
+}
+function updatePinUniforms(W,r){
+  for(const [i,pin] of r.pins.entries()){
+    const [u,v]=pin.uv;let px=0,py=0;
+    for(const {weight,data} of pin.vertices){
+      const x=data[0],y=data[1];let bx=x,by=y;
+      for(let j=0;j<3;j++){
+        const gx=bx*W.GW-.5,gy=by*W.GH-.5;
+        bx=x-bilin(W.out,W.GW,W.GH,4,0,gx,gy);by=y-bilin(W.out,W.GW,W.GH,4,1,gx,gy);
+      }
+      for(let k=0;k<4;k++){
+        const b=3*data[2+k],a=weight*data[6+k];
+        px+=a*(r.x[b]*bx+r.x[b+1]*by+r.x[b+2]);
+        py+=a*(r.y[b]*bx+r.y[b+1]*by+r.y[b+2]);
+      }
+    }
+    r.pinUniform.set([u,v,pin.core,pin.radius],4*i);
+    r.pinCorrection.set([u-px,v-py,pin.mode==='full'?1:0],3*i);
+  }
 }
 function drawBonePieces(W) {
   const r=W.pieces;
@@ -2707,6 +2771,11 @@ function drawBonePieces(W) {
   const dithering=gl.isEnabled(gl.DITHER);gl.disable(gl.DITHER);
   gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pieceProg.p);gl.bindVertexArray(r.vao);
   gl.uniform3fv(u['uX[0]'],r.x);gl.uniform3fv(u['uY[0]'],r.y);
+  gl.uniform1i(u.uPinCount,r.pins.length);
+  if(r.pins.length){
+    updatePinUniforms(W,r);
+    gl.uniform1f(u.uPinAspect,W.asp);gl.uniform4fv(u['uPins[0]'],r.pinUniform);gl.uniform3fv(u['uPinCorrection[0]'],r.pinCorrection);
+  }
   gl.uniform2f(u.uInvSize,1/cut.w,1/cut.h);gl.uniform2fv(u.uMapEncoding,r.encoding);
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,warpTex);gl.uniform1i(u.uBaseWarp,1);
   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,layer.tex);gl.uniform1i(u.uMask,2);
@@ -2717,11 +2786,9 @@ function drawBonePieces(W) {
 function canRotateForPull(b) {
   const bone=BONES[b];
   if (!boneOn(rig,b) || softOf(bone.a)<0.05) return false;
-  for (const name of rig.pins || []) {
-    if (!jointOn(name) || name===bone.a) continue;
-    let owner=BONES.findIndex(j=>j.b===name);
-    if (name==='neck' || name==='shoA' || name==='shoB') owner=0;
-    for (;owner>=0;owner=BONES[owner].parent) if (owner===b) return false;
+  for(const pin of rigW?.pieces?.pins || []){
+    if(pin.mode!=='full')continue;
+    for(let owner=pin.bone;owner>=0;owner=BONES[owner].parent)if(owner===b)return false;
   }
   return true;
 }
@@ -2756,9 +2823,9 @@ const pullLimits={spine:0.13,head:0.27,uarm:0.32,farm:0.48,thigh:0.30,shin:0.43}
 // 手先から親へ順に、指に近づく関節角を求める。骨の長さと支点の位置は変えない。
 function aimPull(dx,dy) {
   const p=pull,W=rigW, goal=[p.origin[0]+dx,p.origin[1]+dy];
-  const pins=(rig.pins || []).filter(jointOn);
-  const canShift=pins.every(n=>/^foot[AB]$/.test(n) && boneOn(rig,n==='footA'?6:8) && boneOn(rig,n==='footA'?7:9)) &&
-    !pins.some(n=>BONES[p.bone].part==='legs' && n.endsWith(BONES[p.bone].a.slice(-1)));
+  const {pins,legPins}=W.pieces;
+  const canShift=!pins.some(pin=>pin.mode==='full') &&
+    !legPins.some(pin=>p.bone===pin.bone || p.bone===pin.bone-1);
   const coupling=rigValue('boneFollow')/100;
   const follow=canShift ? (p.bone<=1 ? 1 : 0.62)*coupling : 0;
   p.drive=[dx,dy];
@@ -2766,10 +2833,10 @@ function aimPull(dx,dy) {
   p.extensionGoal=p.chain.includes(p.bone) ? clamp((dx*dir[0]+dy*dir[1])*(1-follow)/length,0,rigValue('boneStretch')/100) : 0;
   p.shiftGoal=[dx*follow,dy*follow];
   // 固定足から届く範囲に腰を収める。脚が伸び切った後にも少しだけ伸びしろを残す。
-  for(let pass=0;pass<4;pass++) for(const foot of pins.filter(n=>/^foot[AB]$/.test(n))) {
-    const side=foot.slice(-1), P=W.g.P,H=P['hip'+side],K=P['knee'+side],F=P[foot];
+  if(canShift)for(let pass=0;pass<4;pass++)for(const {bone,point} of legPins){
+    const side=bone===7?'A':'B',P=W.g.P,H=P['hip'+side],K=P['knee'+side],F=point;
     const reach=(1+rigValue('boneStretch')/100)*(dist2(H,K)+dist2(K,F)), x=H[0]+p.shiftGoal[0]-F[0],y=H[1]+p.shiftGoal[1]-F[1],d=Math.hypot(x,y);
-    if(canShift && d>reach){p.shiftGoal[0]-=x*(1-reach/d);p.shiftGoal[1]-=y*(1-reach/d);}
+    if(d>reach){p.shiftGoal[0]-=x*(1-reach/d);p.shiftGoal[1]-=y*(1-reach/d);}
   }
   p.targets.fill(0);
   // ほぼ一直線の腕や脚を内側へ押しても曲がれるように、まず2本の骨で届く角度を求める。
@@ -2805,10 +2872,10 @@ function aimPull(dx,dy) {
 // 矢印ごとに通常のドラッグの目標姿勢を求め、同じ関節の目標は平均する。
 function stepArrows(W,dt){
   if(pull?.auto)pull.playing=false;
-  if(!rig?.arrows?.length || rig.arrowsOn===false || !layersOn() || !W.idx || ptrs.size || (pull && !pull.auto))return;
+  if(!rig?.arrows?.length || (!arrowPreviewing && rig.arrowsOn===false) || !layersOn() || !W.idx || ptrs.size || (pull && !pull.auto))return;
   if(!W.arrowSources){
-    W.arrowSources=cleanArrows(rig.arrows).flatMap(arrow=>{
-      if(!arrowOnPerson(arrow.from))return [];
+    W.arrowSources=rig.arrows.flatMap(arrow=>{
+      if(!pointOnSubject(arrow.from))return [];
       const pose=makePull(arrow.from);
       return pose ? [{arrow,pose}] : [];
     });
@@ -2934,7 +3001,6 @@ function updateWarp() {
     if (bg) anyB = true;
     for (let k = 0; k < ids.length; k++) { X[ids[k]] += ws[k] * c.x; Y[ids[k]] += ws[k] * c.y; }
   }
-  if (lay && W.free) for (let i=0;i<W.N;i++) { fx[i]*=W.free[i]; fy[i]*=W.free[i]; }
   // 逆向き：表示する点が元のどこから来たかを反復で求める
   const samp = (arr, x, y) => {
     const gx = clamp(x / asp * GW - 0.5, 0, GW - 1), gy = clamp(y * GH - 0.5, 0, GH - 1);
@@ -2956,7 +3022,10 @@ function updateWarp() {
   if (anyB) invert(bx, by, 2); else for (let c = 0; c < W.N; c++) out[c * 4 + 2] = out[c * 4 + 3] = 0;
   gl.bindTexture(gl.TEXTURE_2D, warpTex);
   gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.FLOAT, out);
-  if (pull && lay && W.pieces) drawBonePieces(W);
+  if(lay && (pull || W.hasPins)){
+    W.pieces ??= makeBonePieces(W);
+    drawBonePieces(W);
+  }
   phys.warpVer++; dirty = true;
 }
 // 塗った範囲のばね。入力：傾けた速さと本体の加速（Fx, Fy）、体の縦揺れ、ついている骨の急な回転、画面の回転（髪・布は重力の向きへ）
@@ -3010,7 +3079,7 @@ function stepGestures(dt) {
 }
 function stepRig(dt) {
   const W = rigW;
-  if (!W || !img || rigEdit || !S.rigOn) { if (phys.active) { phys.active = false; dirty = true; } return; }
+  if (!W || !img || (rigEdit ? !arrowPreviewing : !S.rigOn)) { if (phys.active) { phys.active = false; dirty = true; } return; }
   if (phys.freeze) return;   // 動作確認用
   const amp = S.sway;
   phys.t += dt;
@@ -3593,9 +3662,9 @@ function cleanArrows(items){
     .map(a=>({from:a.from,to:a.to,mode:a.mode==='both'?'both':'one',
       delay:clamp(Number.isFinite(a.delay)?a.delay:0,0,5),speed:clamp(Number.isFinite(a.speed)?a.speed:.5,.1,2),pattern:['smooth','even','pulse'].includes(a.pattern)?a.pattern:'smooth'}));
 }
-let arrowSelected=0,arrowPending=null;
+let arrowSelected=0,arrowPending=null,arrowPreviewing=false;
 const arrowItems=()=>rig?.arrows || [];
-function arrowOnPerson([x,y]){
+function pointOnSubject([x,y]){
   return !!cut && cut.ctx.getImageData(Math.min(cut.w-1,Math.floor(x*cut.w)),Math.min(cut.h-1,Math.floor(y*cut.h)),1,1).data[3]>127;
 }
 function syncArrows(){
@@ -3610,17 +3679,37 @@ function syncArrows(){
   $('#arrowDelay').value=a?.delay ?? 0;$('#arrowDelayOut').textContent=a ? (+$('#arrowDelay').value).toFixed(2)+' 秒' : '';
   for(const id of ['arrowDelay','arrowSelect','arrowMode','arrowPattern','arrowSpeed','arrowRemove','arrowPlay'])$('#'+id).disabled=!a;
   $('#arrowPlay').checked=rig?.arrowsOn!==false;
+  const ready=!!(a && layersOn());
+  $('#arrowRestart').disabled=!ready;$('#arrowPreview').disabled=!ready;
+  $('#arrowPreview').textContent=arrowPreviewing ? 'プレビュー停止' : 'プレビュー再生';
+  $('#arrowPreview').setAttribute('aria-pressed',String(arrowPreviewing));
+  $('#arrowClock').hidden=!arrowPreviewing;
 }
 $('#arrowSelect').onchange=e=>{arrowSelected=+e.target.value;arrowPending=null;syncArrows();};
 for(const [id,key] of [['arrowMode','mode'],['arrowPattern','pattern'],['arrowSpeed','speed'],['arrowDelay','delay']]){
   const el=$('#'+id);
   const update=()=>{
     const a=arrowItems()[arrowSelected];if(!a)return;
-    a[key]=el.type==='range'?+el.value:el.value;saveRig();syncArrows();
+    a[key]=el.type==='range'?+el.value:el.value;
+    if(rigW)rigW.arrowNext=0;
+    saveRig();syncArrows();
   };
   el.oninput=el.onchange=update;
 }
-$('#arrowRemove').onclick=()=>{if(!rig?.arrows)return;rig.arrows.splice(arrowSelected,1);arrowPending=null;saveRig();syncArrows();};
+function setArrowPreview(on){
+  const playing=arrowPreviewing;
+  arrowPreviewing=on;arrowPending=null;resetPhys();
+  if(on && !playing)buildWeights();
+  if(on && rigW){rigW.arrowSources=null;rigW.arrowTime=0;rigW.arrowNext=0;}
+  updateRigBar();
+}
+$('#arrowPreview').onclick=()=>setArrowPreview(!arrowPreviewing);
+$('#arrowRestart').onclick=()=>setArrowPreview(true);
+$('#arrowRemove').onclick=()=>{
+  if(!rig?.arrows)return;
+  rig.arrows.splice(arrowSelected,1);arrowPending=null;saveRig();
+  if(arrowPreviewing)setArrowPreview(!!rig.arrows.length);else syncArrows();
+};
 $('#arrowPlay').onchange=e=>{if(rig){rig.arrowsOn=e.target.checked;saveRig();}};
 function arrowPoint(x,y){return screenToUV(x,y,effCenter(),view.zoom).map(v=>clamp(v,0,1));}
 function startArrow(x,y){
@@ -3635,14 +3724,14 @@ function startArrow(x,y){
   }});
   if(hit){arrowSelected=hit.index;g={type:'arrow',...hit};syncArrows();return true;}
   if(items.length>=MAX_ARROWS){toast('動点は1枚につき12個まで置けます。');return true;}
-  if(!arrowOnPerson(p)){toast('矢印の始点を切り抜いた人物の上に置いてください。');return true;}
+  if(!pointOnSubject(p)){toast('矢印の始点を切り抜いた人物の上に置いてください。');return true;}
   g={type:'arrow',from:p,to:p,mode:items[arrowSelected]?.mode};return true;
 }
 function moveArrow(x,y){g[g.end || 'to']=arrowPoint(x,y);}
 function finishArrow(x,y){
   moveArrow(x,y);
   const {from,to,index}=g;
-  if(!arrowOnPerson(from)){toast('始点は人物の上に置いてください。');return;}
+  if(!pointOnSubject(from)){toast('始点は人物の上に置いてください。');return;}
   if(dist2(eyePointScreen(from),eyePointScreen(to))<5){
     if(index==null)arrowPending=arrowPending?null:from;
     return;
@@ -3654,6 +3743,64 @@ function finishArrow(x,y){
   items[arrowSelected]={mode:prior?.mode || 'one',speed:prior?.speed ?? .5,pattern:prior?.pattern || 'smooth',
     delay:prior ? Math.min(5,(prior.delay || 0)+.15) : 0,...items[arrowSelected],from,to};
   saveRig();syncArrows();
+}
+function editableAnchors(){
+  if(!rig.anchors)rig.anchors=pinsFor(rig);
+  return rig.anchors;
+}
+$('#pinMode').onchange=()=>{
+  if(pinSelected<0 || !rig)return;
+  const pin=editableAnchors()[pinSelected];
+  if(pin){pin.mode=$('#pinMode').value;saveRig();}
+};
+$('#pinAdd').onclick=()=>{pinSelected=-1;updateRigBar();};
+$('#pinRemove').onclick=()=>{
+  if(!rig || pinSelected<0)return;
+  editableAnchors().splice(pinSelected,1);pinSelected=-1;saveRig();updateRigBar();
+};
+function startAnchor(x,y){
+  const pins=pinsFor(rig);let hit=-1,best=17;
+  pins.forEach((pin,i)=>{
+    const d=dist2(eyePointScreen(pin.uv),[x,y]);
+    if(d<best){hit=i;best=d;}
+  });
+  if(hit>=0){
+    pinSelected=hit;
+    $('#pinMode').value=pins[hit].mode==='full'?'full':'position';
+    updateRigBar();
+  } else if(pins.length>=MAX_PINS){toast('ピンは1枚につき12個まで置けます。');return;}
+  g={type:'anchor',index:hit,x,y,mode:$('#pinMode').value,uv:hit>=0 ? pins[hit].uv : arrowPoint(x,y)};
+}
+function moveAnchor(x,y){
+  if(Math.hypot(x-g.x,y-g.y)<4 && g.index>=0 && !g.moved)return;
+  g.moved=true;g.uv=arrowPoint(x,y);
+}
+function finishAnchor(x,y){
+  if(!rig || !cut)return;
+  moveAnchor(x,y);
+  if(g.index>=0 && !g.moved)return;
+  if(!pointOnSubject(g.uv)){toast('切り抜いた人物の上にピンを置いてください。');return;}
+  const aspect=img.srcW/img.srcH, gap=.025*Math.max(1,aspect);
+  if(pinsFor(rig).some((p,i)=>i!==g.index && Math.hypot((p.uv[0]-g.uv[0])*aspect,p.uv[1]-g.uv[1])<gap)){
+    toast('ピン同士を少し離して置いてください。');return;
+  }
+  const anchors=editableAnchors();
+  pinSelected=g.index>=0 ? g.index : anchors.length;
+  anchors[pinSelected]={uv:g.uv,mode:g.mode};
+  saveRig();updateRigBar();
+}
+function drawAnchors(){
+  const draft=g?.type==='anchor' && g.moved ? g : null;
+  const draw=(pin,selected)=>{
+    const [x,y]=eyePointScreen(pin.uv), full=pin.mode==='full';
+    ovx.lineWidth=3;ovx.strokeStyle=selected?'#ffdc7c':full?'#ffae6a':'#49f4c7';ovx.fillStyle='#173731';
+    ovx.beginPath();
+    if(full)ovx.rect(x-7,y-7,14,14);else ovx.arc(x,y,7,0,2*Math.PI);
+    ovx.fill();ovx.stroke();
+    ovx.beginPath();ovx.arc(x,y,2,0,2*Math.PI);ovx.fillStyle=ovx.strokeStyle;ovx.fill();
+  };
+  pinsFor(rig).forEach((pin,i)=>{if(i!==draft?.index)draw(pin,pinEditing && i===pinSelected);});
+  if(draft)draw(draft,true);
 }
 function drawArrows(){
   const items=arrowItems(), draft=g?.type==='arrow' ? g : null;
@@ -3670,9 +3817,24 @@ function drawArrows(){
     ovx.fillStyle=color;ovx.beginPath();ovx.arc(x,y,4.5,0,Math.PI*2);ovx.fill();
     if(number){ovx.font='bold 13px system-ui';ovx.fillText(number,x+8,y-8);}
   }
+  if(arrowPreviewing){
+    const clock='経過 '+(rigW?.arrowTime || 0).toFixed(1)+' 秒';
+    if($('#arrowClock').textContent!==clock)$('#arrowClock').textContent=clock;
+    ovx.globalAlpha=.44;
+  }
   items.forEach((a,i)=>{if(i!==draft?.index)draw(a.from,a.to,a.mode,i===arrowSelected?'#ffdd74':'#6ae8ff',i+1);});
   if(draft)draw(draft.from,draft.to,draft.mode,'#ffdd74');
   else if(arrowPending){ovx.fillStyle='#ffdd74';ovx.beginPath();ovx.arc(...eyePointScreen(arrowPending),5,0,Math.PI*2);ovx.fill();}
+  ovx.globalAlpha=1;
+  if(arrowPreviewing && pull?.playing && rigW?.arrowSources){
+    for(const {arrow,pose} of rigW.arrowSources){
+      const elapsed=rigW.arrowTime-(arrow.delay || 0);
+      if(elapsed<0)continue;
+      const p=bonePoint(rigW,pose.bone,pose.grip), xy=eyePointScreen([p[0]/rigW.asp,p[1]]);
+      ovx.fillStyle=arrow===items[arrowSelected]?'#ffdd74':'#6ae8ff';
+      ovx.beginPath();ovx.arc(...xy,3,0,2*Math.PI);ovx.fill();
+    }
+  }
 }
 function headScene(){return imgKey==='sample-char' ? sampleHead : photoEyeScene;}
 function persistHead(){
@@ -3931,7 +4093,7 @@ async function importRigFile(file) {
     let j = JSON.parse(await file.text());
     if (Array.isArray(j)) j = j[0];
     let r = null;
-    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', arrows:cleanArrows(j.arrows), arrowsOn:j.arrowsOn!==false, ...(Number.isFinite(j.boneFollow)?{boneFollow:j.boneFollow}:{}), ...(Number.isFinite(j.boneStretch)?{boneStretch:j.boneStretch}:{}), disabledBones:Array.isArray(j.disabledBones)?j.disabledBones.filter(n=>JN.includes(n)):[], ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
+    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', ...(Array.isArray(j.anchors)?{anchors:pinsFor(j)}:Array.isArray(j.pins)?{pins:j.pins}:{}), arrows:cleanArrows(j.arrows), arrowsOn:j.arrowsOn!==false, ...(Number.isFinite(j.boneFollow)?{boneFollow:j.boneFollow}:{}), ...(Number.isFinite(j.boneStretch)?{boneStretch:j.boneStretch}:{}), disabledBones:Array.isArray(j.disabledBones)?j.disabledBones.filter(n=>JN.includes(n)):[], ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
     else if (j && Array.isArray(j.people) && j.people[0]?.pose_keypoints_2d) {
       const k = j.people[0].pose_keypoints_2d, cw = j.canvas_width || img.srcW, ch = j.canvas_height || img.srcH;
       const px = k.some((v, i) => i % 3 !== 2 && v > 1.5);
@@ -3985,12 +4147,13 @@ function drawOverlay() {
   }
   // 画像の枠（縮小すると、外にも骨格の点を置ける）
   ovx.setLineDash([6, 6]); ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(255,255,255,.6)'; ovx.strokeRect(x0, y0, iw, ih); ovx.setLineDash([]);
-  if(editMode==='arrows')drawArrows();
+  if(editMode==='arrows'){drawArrows();if(arrowPreviewing)drawAnchors();}
   else if(editMode==='head')drawHeadWire();
   else if (editMode === 'eyes' || editMode === 'mouth') drawEyeGuide();
   else {
     if (mask && !cutM) { ovx.globalAlpha = paint ? 0.55 : 0.3; ovx.drawImage(mask.cv, x0, y0, iw, ih); ovx.globalAlpha = 1; }
-    if (rig) drawSkeleton(paint || cutM ? 0.3 : 1, !paint && !cutM);
+    if (rig && !(pinEditing && editMode==='bone'))drawSkeleton(paint || cutM ? 0.3 : 1,!paint && !cutM);
+    if(rig && editMode==='bone')drawAnchors();
   }
   if ((paint || cutM) && cursor) {
     ovx.beginPath(); ovx.arc(cursor.x, cursor.y, brush.size / 2, 0, Math.PI * 2);
@@ -4022,10 +4185,6 @@ function drawSkeleton(alpha, handles) {
     }
     ovx.beginPath(); ovx.arc(x, y, sel ? 15 : n === 'head' ? 12 : 9, 0, Math.PI * 2);
     ovx.fillStyle = PART_COLOR[part]; ovx.fill(); ovx.lineWidth = 2.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.stroke();
-    if (rig.pins?.includes(n)) {
-      ovx.strokeStyle='#00e4bf'; ovx.lineWidth=3; ovx.strokeRect(x-12,y-12,24,24);
-      ovx.fillStyle='#12342e'; ovx.fillRect(x-3,y-3,6,6);
-    }
     const sv = softOf(n);
     if (SOFT_NAME[n] && (sv !== 1 || n === selBone)) {   // 標準でない柔らかさは数字で出す
       ovx.font = '600 12px system-ui, sans-serif'; ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.75)'; ovx.fillStyle = '#ffffff';
@@ -4039,9 +4198,14 @@ function updateRigBar() {
   document.querySelectorAll('#rigParts [data-part]').forEach((b) => b.classList.toggle('on', !!rig?.parts[b.dataset.part]));
   $('#rigParts').hidden = !rig; $('#btnRigClear').hidden = !rig;
   const pinsButton=$('#btnPins');
-  pinsButton.hidden=!rig; pinsButton.classList.toggle('on',pinEditing);
+  pinsButton.hidden=!rig || !cut; pinsButton.classList.toggle('on',pinEditing);
   pinsButton.setAttribute('aria-pressed',String(pinEditing));
-  pinsButton.textContent='ピン留め（'+(rig?.pins?.length || 0)+'）';
+  const pinCount=pinsFor(rig).length;
+  pinsButton.textContent='ピン留め（'+pinCount+'）';
+  if(pinSelected>=pinCount)pinSelected=-1;
+  $('#pinTools').hidden=editMode!=='bone' || !pinEditing || !rig || !cut;
+  $('#pinRemove').disabled=pinSelected<0;
+  if(pinSelected<0)$('#pinMode').value='position';
   document.querySelectorAll('[data-emode]').forEach((b) => b.classList.toggle('on', b.dataset.emode === editMode));
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
   document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
@@ -4062,13 +4226,13 @@ function updateRigBar() {
     $('#softPair').parentElement.hidden = !m;
     $('#btnSoftAll').disabled = !rig.soft || Object.values(rig.soft).every((x) => x === 1);
   }
-  $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? '人物の上から矢印を引くか、始点と終点を順にタップします。端をドラッグすると調整できます。「完了」で再生します。' : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? $('#headPointMode').value==='face' ? '金色の点を両目の中心・鼻先・両耳の付け根・口の中心に合わせます。左右は画面上の向きです。' : '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '自動検出を待つか、範囲を作って顔の位置に合わせてください。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
+  $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? (arrowPreviewing ? '再生中に動点を選び、速さや開始の遅れを調整できます。動き出す順番は「先頭から再生」で確認できます。' : '人物の上で矢印を引くか、始点と終点をタップします。「プレビュー再生」で動きを見ながら調整できます。') : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? $('#headPointMode').value==='face' ? '金色の点を両目の中心・鼻先・両耳の付け根・口の中心に合わせます。左右は画面上の向きです。' : '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '自動検出を待つか、範囲を作って顔の位置に合わせてください。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
     : editMode === 'eyes' ? '頭の骨格から両目と口を一括配置できます。ピンチで拡大し、ずれた点をドラッグします。'
-    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '固定する関節を順にタップします。緑の枠がピン留め中です。もう一度タップすると外れます。' : rig ? HINT.bone : HINT.bone0;
+    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '人物の上をタップしてピンを置き、ドラッグして位置を調整します。既存のピンをタップすると固定方法を変更できます。' : rig ? HINT.bone : HINT.bone0;
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth; syncFine('cutThr');
 }
-function setEditMode(m) { arrowPending=null; editMode = m; cursor = null; placingEyePoint = previewMouth = false; updateRigBar(); dirty = true; }
+function setEditMode(m) { if(m!=='arrows' && arrowPreviewing)setArrowPreview(false); arrowPending=null; editMode = m; cursor = null; placingEyePoint = previewMouth = false; updateRigBar(); dirty = true; }
 // 編集用の表示：画像全体が下の操作パネルより上に、まわりに余白をとって収まるように縮める
 function editFit() {
   const r = $('#rigbar').getBoundingClientRect(), top = 14 + ($('#safeProbe').offsetHeight || 0), bottom = (r.height ? r.top : SH) - 14;
@@ -4079,7 +4243,7 @@ function editFit() {
 function fitEdit() { if (!rigEdit || !img) return; const f = editFit(); animateTo(f.z, f.ax, f.ay); }
 function openRigEdit() {
   if (!img || motionReady!==img.src) return;
-  pinEditing=false; pull=null; arrowPending=null;
+  pinEditing=false; pinSelected=-1; arrowPreviewing=false; pull=null; arrowPending=null;
   editPrev = { zoom: view.zoom, ax: view.ax, ay: view.ay };
   rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
   closePanel(); updateRigBar(); updateUI(); dirty = true;
@@ -4088,8 +4252,8 @@ function openRigEdit() {
 function endRigEdit(apply = true) {
   if (!rigEdit) return;
   if (g?.type === 'eye' && apply) commitEyePoint();
-  if(g?.type==='arrow' || g?.type==='wire')g=null;
-  arrowPending=null;
+  if(g?.type==='arrow' || g?.type==='wire' || g?.type==='anchor')g=null;
+  arrowPending=null;arrowPreviewing=false;
   if (g?.type === 'paint' || g?.type === 'joint' || g?.type === 'eye') g = null;
   rigEdit = false; cursor = null; document.body.classList.remove('rig-edit'); $('#rigbar').hidden = true;
   ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
@@ -4300,7 +4464,7 @@ $('#rigParts').addEventListener('click', (e) => {
   rig.parts[p] = !rig.parts[p]; saveRig(); updateRigBar();
 });
 $('#btnFit').addEventListener('click', fitEdit);
-$('#btnPins').addEventListener('click',()=>{ pinEditing=!pinEditing; updateRigBar(); });
+$('#btnPins').addEventListener('click',()=>{pinEditing=!pinEditing;pinSelected=-1;updateRigBar();});
 document.querySelectorAll('[data-emode]').forEach((b) => b.addEventListener('click', () => setEditMode(b.dataset.emode)));
 $('#brushMat').addEventListener('click', (e) => { const m = e.target.closest('[data-mat]')?.dataset.mat; if (m) { brush.mat = m; updateRigBar(); } });
 let brushPrevTimer = 0;
