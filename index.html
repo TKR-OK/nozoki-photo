@@ -73,6 +73,7 @@
     padding: 10px; border-radius: 22px; background: rgba(16,16,20,.9); border: 1px solid var(--line);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
   #rigbar .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
+  #rigbar .seg { flex-wrap: wrap; justify-content: center; border-radius: 14px; }
   #rigbar .hint { max-width: 40em; text-align: center; font-size: 13px; color: var(--mut); }
   #rigbar .grp { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--mut); }
   #rigbar input[type=range] { width: 130px; accent-color: var(--acc); }
@@ -110,7 +111,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.11</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.12</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -159,13 +160,22 @@
 <div id="rigbar" hidden>
   <div class="hint" id="rigHint"></div>
   <div class="row">
-    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="eyes" hidden>目</button><button class="btn" data-emode="mouth" hidden>口</button><button class="btn" data-emode="head">頭部ワイヤー</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button><button class="btn" data-emode="cut">切り抜き</button></span>
+    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="eyes" hidden>目</button><button class="btn" data-emode="mouth" hidden>口</button><button class="btn" data-emode="arrows">動点</button><button class="btn" data-emode="head">頭部ワイヤー</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button><button class="btn" data-emode="cut">切り抜き</button></span>
     <button class="btn" id="btnFit">全体を表示</button>
     <button class="btn primary" id="btnRigDone">完了</button>
+  </div>
+  <div class="row" id="arrowTools" hidden>
+    <label class="grp">動点<select id="arrowSelect"></select></label>
+    <label class="grp">方向<select id="arrowMode"><option value="one">一方向</option><option value="both">双方向</option></select></label>
+    <label class="grp">速さ<input type="range" id="arrowSpeed" min="0.1" max="2" value="0.5" step="0.1"><output id="arrowRate"></output></label>
+    <label class="grp">パターン<select id="arrowPattern"><option value="smooth">なめらか</option><option value="even">一定</option><option value="pulse">間をおく</option></select></label>
+    <button class="btn" id="arrowRemove">選んだ動点を外す</button>
+    <label class="grp"><input type="checkbox" id="arrowPlay" checked>閲覧中に再生</label>
   </div>
   <div class="row" id="headTools" hidden>
     <button class="btn" id="headTemplate">骨格から頭の範囲を作る</button>
     <label class="grp">境目のぼかし<input type="range" id="headFeather" min="10" max="85" value="32"><output></output></label>
+    <label class="grp">頭の傾き<input type="range" id="headRoll" min="-60" max="60" value="0"><output>0°</output></label>
     <label class="grp">回転プレビュー<input type="range" id="headPreview" min="-25" max="25" value="0"><output>0°</output></label>
     <label class="grp">立体の高さ<input type="range" id="headHeight" min="20" max="180" value="100"><output></output></label>
   </div>
@@ -304,7 +314,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.11';
+const VERSION = '0.9.12';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -414,6 +424,7 @@ uniform vec2 uEyeTravel;
 uniform vec4 uMouthAxis;
 uniform float uMouthOpen,uRestOpen;
 uniform vec4 uHeadBox;
+uniform vec2 uHeadRoll;
 uniform vec4 uHeadTurn; // 左右と上下それぞれの sin, cos
 uniform float uEdgeWidth;
 uniform vec2 uViewCenter, uSpan, uGaze;
@@ -560,22 +571,26 @@ vec3 blinkColor(vec2 q, vec2 gx, vec2 gy) {
 // 頭の奥行きを使い、回転後の表示位置から元画像上の点を逆算する。
 vec2 headUV(vec2 q) {
   if (max(abs(uHeadTurn.x),abs(uHeadTurn.z)) < 0.0001) return q;
-  vec2 p = (q-uHeadBox.xy)/uHeadBox.zw;
-  if (any(lessThan(p,vec2(0.0))) || any(greaterThan(p,vec2(1.0)))) return q;
-  vec2 surface = textureLod(uHeadDepth,p,0.0).rg;
-  if (surface.g < 0.001) return q;
-  // 深さは頭の枠の幅が単位。上下の変位を高さの単位に直す。
+  // 傾いた頭の軸で変形してから画像の座標に戻す。
   float widthOverHeight = (uHeadBox.z*uTexSize.x)/(uHeadBox.w*uTexSize.y);
+  vec2 metric=vec2(widthOverHeight,1.0), c=vec2(0.5);
+  float cs=uHeadRoll.x, sn=uHeadRoll.y;
+  mat2 roll=mat2(cs,sn,-sn,cs);
+  vec2 p=c+(transpose(roll)*(((q-uHeadBox.xy)/uHeadBox.zw-c)*metric))/metric;
+  vec2 uv=c+(p-c)/1.5;
+  if(any(lessThanEqual(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1))))return q;
+  vec2 surface=textureLod(uHeadDepth,uv,0.0).rg;
+  if (surface.g < 0.001) return q;
   vec2 source = p;
   for (int i=0; i<3; i++) {
-    float z = i == 0 ? surface.r : textureLod(uHeadDepth,source,0.0).r;
+    float z = i == 0 ? surface.r : textureLod(uHeadDepth,c+(source-c)/1.5,0.0).r;
     z = z*1.12-0.40;
     float x = (p.x-0.5-uHeadTurn.x*z)/uHeadTurn.y;
     float turnedZ = uHeadTurn.y*z-uHeadTurn.x*x;
     float y = (p.y-0.55-uHeadTurn.z*turnedZ*widthOverHeight)/uHeadTurn.w;
-    source = clamp(mix(p,vec2(0.5+x,0.55+y),surface.g),0.0,1.0);
+    source = mix(p,vec2(0.5+x,0.55+y),surface.g);
   }
-  return uHeadBox.xy+uHeadBox.zw*source;
+  return uHeadBox.xy+uHeadBox.zw*(c+roll*((source-c)*metric)/metric);
 }
 vec3 portraitColor(vec2 q, vec2 gx, vec2 gy) {
   // 目・口・顔の色を同じ回転後の座標で合成する。
@@ -1460,7 +1475,10 @@ function draw(dt) {
   gl.uniform1f(u.uMouthOpen,mouth);
   gl.uniform1f(u.uRestOpen,photo?.mouthRest==='open' ? 1 : photo?.mouthRest==='closed' ? 0 : photo?.restOpen || 0);
   gl.uniform4f(u.uHeadTurn,Math.sin(yaw),Math.cos(yaw),Math.sin(pitch),Math.cos(pitch));
-  if (yaw || pitch) gl.uniform4fv(u.uHeadBox,head.head.box);
+  if (yaw || pitch) {
+    gl.uniform4fv(u.uHeadBox,head.head.box);
+    const roll=headRollRadians(head.head);gl.uniform2f(u.uHeadRoll,Math.cos(roll),Math.sin(roll));
+  }
   gl.uniform2f(u.uEyeTravel,eyeX,eyeY);
   const eyeActive = blink>0 || eyeX!==0 || eyeY!==0;
   const photoBlink = photo?.texture && eyeActive;
@@ -1581,6 +1599,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
   if (rigEdit && ptrs.size === 1) {
     const dragImage = e.pointerType === 'mouse' && (e.button === 1 || e.shiftKey);
+    if(editMode==='arrows' && !dragImage && startArrow(e.clientX,e.clientY))return;
     if(editMode==='head' && !dragImage && startWire(e.clientX,e.clientY))return;
     if ((editMode === 'eyes' || editMode === 'mouth') && !dragImage && beginEyePoint(e.clientX,e.clientY)) return;
     if ((editMode === 'paint' || editMode === 'cut') && !dragImage) { startPaint(e.clientX, e.clientY); return; }
@@ -1619,6 +1638,7 @@ canvas.addEventListener('pointermove', (e) => {
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (g?.type === 'paint' && ptrs.size === 1) {
     movePaint(e.clientX, e.clientY);
+  } else if(g?.type==='arrow' && ptrs.size===1){moveArrow(e.clientX,e.clientY);
   } else if(g?.type==='wire' && ptrs.size===1){moveWire(e.clientX,e.clientY);
   } else if (g?.type === 'eye' && ptrs.size === 1) {
     moveEyePoint(e.clientX+g.ox,e.clientY+g.oy);
@@ -1657,6 +1677,7 @@ function pointerEnd(e) {
     [view.ax,view.ay] = center;
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
+  if(g?.type==='arrow' && e.type==='pointerup')finishArrow(e.clientX,e.clientY);
   if(g?.type==='wire')persistHead();
   if (g?.type === 'joint') saveRig();
   if (g?.type === 'eye') commitEyePoint();
@@ -1887,6 +1908,7 @@ for(const k of Object.keys(pullDefaults)) $('#'+k).oninput=e=>{
   if(rig){rig[k]=+e.target.value;syncPullSettings();saveRig();}
 };
 function keepSoft(r) {
+  if(r && rig?.arrows && r.arrows==null){r.arrows=structuredClone(rig.arrows);r.arrowsOn=rig.arrowsOn;}
   for(const k of Object.keys(pullDefaults)) if(r && rig && r[k]==null) r[k]=rigValue(k);
   if(r && !r.disabledBones && rig?.disabledBones) r.disabledBones=[...rig.disabledBones];
   if (r && !r.soft && rig?.soft) r.soft = { ...rig.soft };
@@ -1920,6 +1942,7 @@ function loadRig(key) {
   try {
     const r = JSON.parse(s);
     if (!validRig(r)) return undefined;
+    if(r.arrows!=null)r.arrows=cleanArrows(r.arrows);
     r.pins = JN.filter(n=>Array.isArray(r.pins) && r.pins.includes(n));
     if (!validEyes(r.eyes)) r.eyes = null;
     return r;
@@ -1988,6 +2011,7 @@ let motionReady=null;
 async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
   if (setup.src !== img.src) closeSetup();
   const motionSrc=img.src; motionReady=null;
+  arrowSelected=0;
   imgKey = key; mask = null; maskUndo = []; dropCut();
   const r = loadRig(key), selected = r === undefined ? defRig : r;
   if(key==='sample-char' && sampleHead.head){
@@ -2498,8 +2522,9 @@ function boneAffines(W,dragAngles=pull?.angles) {
       const [ux, uy] = geo.dir[0], e = phys.breath, s00 = 1 + e * ux * ux, s01 = e * ux * uy, s11 = 1 + e * uy * uy;
       [m00, m01, m10, m11] = [m00 * s00 + m01 * s01, m00 * s01 + m01 * s11, m10 * s00 + m11 * s01, m10 * s01 + m11 * s11];
     }
-    if(dragAngles && pull?.bone===b){
-      const e=dragAngles===pull.targets ? pull.extensionGoal : pull.extension;
+    const e=dragAngles && pull ? (pull.auto ? pull.extensions[b] :
+      pull.bone===b ? (dragAngles===pull.targets ? pull.extensionGoal : pull.extension) : 0) : 0;
+    if(e){
       const [ux,uy]=geo.dir[b], x=m00*ux+m01*uy,y=m10*ux+m11*uy;
       m00+=e*x*ux;m01+=e*x*uy;m10+=e*y*ux;m11+=e*y*uy;
     }
@@ -2702,7 +2727,7 @@ function bonePoint(W,b,p) {
   const i=b*6, A=W.A;
   return [A[i]*p[0]+A[i+1]*p[1]+A[i+4],A[i+2]*p[0]+A[i+3]*p[1]+A[i+5]];
 }
-function startPull(uv) {
+function makePull(uv, previous=null) {
   const W=rigW, grip=[uv[0]*W.asp,uv[1]];
   const cell=clamp(Math.floor(uv[1]*W.GH),0,W.GH-1)*W.GW+clamp(Math.floor(uv[0]*W.GW),0,W.GW-1);
   if (!W.pieces) W.pieces=makeBonePieces(W);
@@ -2712,14 +2737,18 @@ function startPull(uv) {
   if (bone<0 || bone>=NB) return;
   const chain=[];
   for (let b=bone;b>=0;b=BONES[b].parent) if (canRotateForPull(b)) chain.push(b);
-  if (!chain.length) { pull=null; return; }
-  if (!pull) r.valid=false;
-  boneAffines(W);
-  const angles=pull?.angles.slice() || new Float64Array(NB);
-  pull={bone,grip,origin:bonePoint(W,bone,grip),chain,angles,targets:angles.slice(),speed:new Float64Array(NB),
+  if (!chain.length) return null;
+  boneAffines(W,previous?.angles || null);
+  const angles=previous?.angles.slice() || new Float64Array(NB);
+  return {bone,grip,origin:bonePoint(W,bone,grip),chain,angles,targets:angles.slice(),speed:new Float64Array(NB),
     drive:[0,0],drivePos:[0,0],driveVel:[0,0],extension:0,extensionGoal:0,lastExtension:0,
     shift:[0,0],shiftGoal:[0,0],shiftSpeed:[0,0],lastShift:[0,0],
     radius:clamp(W.g.T*0.95,0.06,0.32),released:false};
+}
+function startPull(uv) {
+  const previous=pull;
+  pull=makePull(uv,previous);
+  if(pull && !previous)rigW.pieces.valid=false;
 }
 const pullLimits={spine:0.13,head:0.27,uarm:0.32,farm:0.48,thigh:0.30,shin:0.43};
 // 手先から親へ順に、指に近づく関節角を求める。骨の長さと支点の位置は変えない。
@@ -2771,12 +2800,62 @@ function aimPull(dx,dy) {
   }
   for(const b of p.chain)if(b!==p.bone)p.targets[b]*=coupling;
 }
+// 矢印ごとに通常のドラッグの目標姿勢を求め、同じ関節の目標は平均する。
+function stepArrows(W,dt){
+  if(pull?.auto)pull.playing=false;
+  if(!rig?.arrows?.length || rig.arrowsOn===false || !layersOn() || !W.idx || ptrs.size || (pull && !pull.auto))return;
+  if(!W.arrowSources){
+    W.arrowSources=cleanArrows(rig.arrows).flatMap(arrow=>{
+      if(!arrowOnPerson(arrow.from))return [];
+      const pose=makePull(arrow.from);
+      return pose ? [{arrow,pose}] : [];
+    });
+    W.arrowTime=0; W.arrowNext=0;
+  }
+  const sources=W.arrowSources;
+  if(!sources.length)return;
+  const result=pull || (pull={...makePull(sources[0].arrow.from),auto:true,
+    extensions:new Float64Array(NB),extensionTargets:new Float64Array(NB),lastExtensions:new Float64Array(NB),chain:[]});
+  result.playing=true;
+  W.arrowTime+=dt;
+  if(W.arrowTime<W.arrowNext)return;
+  W.arrowNext=W.arrowTime+1/30;
+  result.targets.fill(0);result.extensionTargets.fill(0);result.shiftGoal.fill(0);result.drive.fill(0);
+  const counts=new Uint8Array(NB), grips=new Uint8Array(NB);
+  try {
+    for(const {arrow,pose} of sources){
+      pull=pose;
+      const gain=arrowWave(arrow,W.arrowTime);
+      aimPull((arrow.to[0]-arrow.from[0])*W.asp*gain,(arrow.to[1]-arrow.from[1])*gain);
+      for(const b of pose.chain){result.targets[b]+=pose.targets[b];counts[b]++;}
+      result.extensionTargets[pose.bone]+=pose.extensionGoal;grips[pose.bone]++;
+      for(let i=0;i<2;i++){result.shiftGoal[i]+=pose.shiftGoal[i]/sources.length;result.drive[i]+=pose.drive[i]/sources.length;}
+    }
+  } finally {pull=result;}
+  for(let b=0;b<NB;b++){
+    if(counts[b])result.targets[b]/=counts[b];
+    if(grips[b])result.extensionTargets[b]/=grips[b];
+  }
+}
+function arrowWave(arrow,time){
+  const phase=(time*arrow.speed)%1, both=arrow.mode==='both';
+  if(arrow.pattern==='even') return both ? (phase<.25 ? phase*4 : phase<.75 ? 2-phase*4 : phase*4-4) : 1-Math.abs(2*phase-1);
+  if(arrow.pattern==='pulse'){
+    if(both) return Math.sign(.5-phase)*Math.sin(Math.PI*clamp((phase*2%1)/.7,0,1))**2;
+    return Math.sin(Math.PI*clamp(phase/.65,0,1))**2;
+  }
+  return both ? Math.sin(2*Math.PI*phase) : (1-Math.cos(2*Math.PI*phase))*.5;
+}
 function stepPull(h) {
   if (!pull) return;
-  const p=pull, held=g?.type==='grab' && g.moved;
+  const p=pull, held=p.auto ? p.playing : g?.type==='grab' && g.moved;
   const damping=2*Math.sqrt(115)*Math.pow(0.18,S.releaseSway/100);
   p.extension+=((held?p.extensionGoal:0)-p.extension)*(1-Math.exp(-h/.075));
   let activity=p.extension;
+  if(p.auto)for(let b=0;b<NB;b++){
+    p.extensions[b]+=((held?p.extensionTargets[b]:0)-p.extensions[b])*(1-Math.exp(-h/.075));
+    activity=Math.max(activity,Math.abs(p.extensions[b]));
+  }
   for(let i=0;i<2;i++){
     const v=held ? (p.shiftGoal[i]-p.shift[i])*(1-Math.exp(-h/.09))/h :
       ((!p.released && !S.releaseSway)?0:p.shiftSpeed[i])*(1-damping*h)-115*p.shift[i]*h;
@@ -2907,6 +2986,7 @@ function stepRig(dt) {
   if (phys.freeze) return;   // 動作確認用
   const amp = S.sway;
   phys.t += dt;
+  stepArrows(W,dt);
   let lvx = 0, lvy = 0;
   if (phys.lastLook) { lvx = (look.x - phys.lastLook[0]) / dt; lvy = (look.y - phys.lastLook[1]) / dt; }
   phys.lastLook = [look.x, look.y];
@@ -2919,7 +2999,7 @@ function stepRig(dt) {
   if(pull){
     const coupling=rigValue('boneFollow')/100, t=Math.min(dt,.05), f=1-Math.exp(-t/.06);
     for(let i=0;i<2;i++){
-      const target=g?.type==='grab' ? pull.drive[i] : 0;
+      const target=(pull.auto ? pull.playing : g?.type==='grab') ? pull.drive[i] : 0;
       const velocity=(target-pull.drivePos[i])*f/Math.max(t,.001);
       const inertia=clamp((pull.driveVel[i]-velocity)*10,-10,10)*coupling;
       pull.drivePos[i]+=velocity*t;pull.driveVel[i]+=f*(velocity-pull.driveVel[i]);
@@ -2988,9 +3068,10 @@ function stepRig(dt) {
   for (const c of W.comps) change = Math.max(change, Math.abs(c.x - c.lx), Math.abs(c.y - c.ly));
   if (pull) for (let b=0;b<NB;b++) change=Math.max(change,Math.abs(pull.angles[b]-phys.lastDrag[b]));
   if(pull)change=Math.max(change,Math.abs(pull.extension-pull.lastExtension));
+  if(pull?.auto)for(let b=0;b<NB;b++)change=Math.max(change,Math.abs(pull.extensions[b]-pull.lastExtensions[b]));
   if(pull) for(let i=0;i<2;i++)change=Math.max(change,Math.abs(pull.shift[i]-pull.lastShift[i]));
   if (phys.active && !(hadPull && !pull) && change<2e-5) return;
-  if(pull){pull.lastShift=[...pull.shift];pull.lastExtension=pull.extension;}
+  if(pull){pull.lastShift=[...pull.shift];pull.lastExtension=pull.extension;if(pull.auto)pull.lastExtensions.set(pull.extensions);}
   if (pull) phys.lastDrag.set(pull.angles); else phys.lastDrag.fill(0);
   phys.last.set(phys.th); phys.lastBreath = phys.breath; phys.lastBob = phys.bob; phys.lastHy = phys.hy;
   for (const c of W.comps) { c.lx = c.x; c.ly = c.y; }
@@ -3269,6 +3350,23 @@ function makeHeadMap(points,scene) {
   }
   return { box, grid:btoa(String.fromCharCode(...bytes)) };
 }
+const WIRE_COUNT=12, HEAD_SURFACE=112, WIRE_STEP=2*Math.PI/WIRE_COUNT;
+const headRollRadians=map=>clamp(Number.isFinite(map.roll)?map.roll:0,-60,60)*Math.PI/180;
+function outlineKnots(map){
+  return Array.from({length:WIRE_COUNT},(_,i)=>{
+    const p=map.outline?.[i], angle=i*WIRE_STEP;
+    return [angle+clamp(Number.isFinite(p?.[0])?p[0]:0,-WIRE_STEP*.43,WIRE_STEP*.43),
+      clamp(Number.isFinite(p?.[1])?p[1]:.98,.57,1.43)];
+  });
+}
+function outlineRadius(knots,angle){
+  const first=knots[0][0], tau=2*Math.PI;
+  const a=first+((angle-first)%tau+tau)%tau;
+  for(let i=0;i<knots.length;i++){
+    const [l,r]=knots[i], next=knots[(i+1)%knots.length], h=i+1===knots.length ? first+tau : next[0];
+    if(a<=h || i+1===knots.length)return r+(next[1]-r)*smoothstep(l,h,a);
+  }
+}
 function installHeadMap(scene,map) {
   if (!Array.isArray(map.box) || map.box.length !== 4 || !map.box.every(v => Number.isFinite(v) && v >= 0 && v <= 1) ||
       map.box[2] <= 0 || map.box[3] <= 0 || typeof map.grid !== 'string') return;
@@ -3276,16 +3374,22 @@ function installHeadMap(scene,map) {
   try { bytes=atob(map.grid); } catch { return; }
   const N=HEAD_GRID;
   if (bytes.length !== N*N) return;
-  const data=new Uint8Array(N*N*4);
+  const M=HEAD_SURFACE, data=new Uint8Array(M*M*4), knots=outlineKnots(map);
   const feather=clamp(map.feather??.32,.1,.85),height=clamp(map.height??1,.2,1.8);
-  for (let y=0;y<N;y++) for (let x=0;x<N;x++) {
-    const at=y*N+x, xx=2*(x+0.5)/N-1, yy=2*(y+0.5)/N-1;
-    data[at*4]=clamp(Math.round((bytes.charCodeAt(at)-91)*height+91),0,255);
-    data[at*4+1]=Math.round(255*(1-smoothstep(0.98-feather,0.98,Math.hypot(xx,yy*0.98))));
-    data[at*4+3]=255;
+  const grid=Uint8Array.from(bytes,c=>c.charCodeAt(0));
+  for (let y=0;y<M;y++) for (let x=0;x<M;x++) {
+    const xx=(2*(x+.5)/M-1)*1.5, yy=(2*(y+.5)/M-1)*1.5;
+    const angle=Math.atan2(yy,xx), r=Math.hypot(xx,yy), edge=outlineRadius(knots,angle);
+    // 内側の顔の奥行きは保ち、輪郭に近い部分だけ編集した形に合わせる。
+    const scale=1+(.98/edge-1)*smoothstep(.28,edge,r);
+    const z=bilin(grid,N,N,1,0,(xx*scale*.5+.5)*N-.5,(yy*scale*.5+.5)*N-.5);
+    const at=(y*M+x)*4;
+    data[at]=clamp(Math.round((z-91)*height+91),0,255);
+    data[at+1]=Math.round(255*(1-smoothstep(edge*(1-feather),edge,r)));
+    data[at+3]=255;
   }
   if (scene.headTex) gl.deleteTexture(scene.headTex);
-  scene.wireDepth=data; scene.head=map; scene.headTex=rawTex(data,N,N); dirty=true;
+  scene.wireDepth=data; scene.head=map; scene.headTex=rawTex(data,M,M); dirty=true;
 }
 function photoEyeFrame(map,scene,minGap = 0.045) {
   if (!map) return null;
@@ -3421,6 +3525,87 @@ function updateEyeTools() {
   $('#btnPlaceEye').setAttribute('aria-pressed',String(placingEyePoint));
   $('#eyeStatus').textContent = mouth && !s?.detecting ? s?.mouthTex ? '口の輪郭を設定済み' : '口角と上下の唇の内側を指定してください。' : s?.status || '';
 }
+const MAX_ARROWS=12;
+const arrowUV=p=>Array.isArray(p) && p.length===2 && p.every(v=>Number.isFinite(v) && v>=0 && v<=1);
+function cleanArrows(items){
+  if(!Array.isArray(items))return [];
+  return items.filter(a=>arrowUV(a?.from) && arrowUV(a?.to) && dist2(a.from,a.to)>1e-5).slice(0,MAX_ARROWS)
+    .map(a=>({from:a.from,to:a.to,mode:a.mode==='both'?'both':'one',
+      speed:clamp(Number.isFinite(a.speed)?a.speed:.5,.1,2),pattern:['smooth','even','pulse'].includes(a.pattern)?a.pattern:'smooth'}));
+}
+let arrowSelected=0,arrowPending=null;
+const arrowItems=()=>rig?.arrows || [];
+function arrowOnPerson([x,y]){
+  return !!cut && cut.ctx.getImageData(Math.min(cut.w-1,Math.floor(x*cut.w)),Math.min(cut.h-1,Math.floor(y*cut.h)),1,1).data[3]>127;
+}
+function syncArrows(){
+  const items=arrowItems(), select=$('#arrowSelect');
+  arrowSelected=clamp(arrowSelected,0,Math.max(0,items.length-1));
+  if(select.options.length!==items.length || !items.length){
+    select.replaceChildren(...(items.length ? items.map((_,i)=>new Option('動点 '+(i+1),i)) : [new Option('未設定','')]));
+  }
+  const a=items[arrowSelected];select.value=a ? String(arrowSelected) : '';
+  $('#arrowMode').value=a?.mode || 'one';$('#arrowPattern').value=a?.pattern || 'smooth';
+  $('#arrowSpeed').value=a?.speed ?? .5;$('#arrowRate').textContent=a ? a.speed.toFixed(1)+' 回/秒' : '';
+  for(const id of ['arrowSelect','arrowMode','arrowPattern','arrowSpeed','arrowRemove','arrowPlay'])$('#'+id).disabled=!a;
+  $('#arrowPlay').checked=rig?.arrowsOn!==false;
+}
+$('#arrowSelect').onchange=e=>{arrowSelected=+e.target.value;arrowPending=null;syncArrows();};
+for(const [id,key] of [['arrowMode','mode'],['arrowPattern','pattern'],['arrowSpeed','speed']])$('#'+id).oninput=e=>{
+  const a=arrowItems()[arrowSelected];if(!a)return;
+  a[key]=key==='speed'?+e.target.value:e.target.value;saveRig();syncArrows();
+};
+$('#arrowRemove').onclick=()=>{if(!rig?.arrows)return;rig.arrows.splice(arrowSelected,1);arrowPending=null;saveRig();syncArrows();};
+$('#arrowPlay').onchange=e=>{if(rig){rig.arrowsOn=e.target.checked;saveRig();}};
+function arrowPoint(x,y){return screenToUV(x,y,effCenter(),view.zoom).map(v=>clamp(v,0,1));}
+function startArrow(x,y){
+  if(!rig || !cut)return false;
+  const items=arrowItems(), p=arrowPoint(x,y);
+  // 先に始点をタップした場合は、次のタップを終点にする。
+  if(arrowPending){g={type:'arrow',from:arrowPending,to:p};return true;}
+  let hit=null,best=16;
+  items.forEach((a,i)=>{for(const end of ['from','to']){
+    const d=dist2([x,y],eyePointScreen(a[end]));
+    if(d<best){best=d;hit={...a,index:i,end};}
+  }});
+  if(hit){arrowSelected=hit.index;g={type:'arrow',...hit};syncArrows();return true;}
+  if(items.length>=MAX_ARROWS){toast('動点は1枚につき12個まで置けます。');return true;}
+  if(!arrowOnPerson(p)){toast('矢印の始点を切り抜いた人物の上に置いてください。');return true;}
+  g={type:'arrow',from:p,to:p};return true;
+}
+function moveArrow(x,y){g[g.end || 'to']=arrowPoint(x,y);}
+function finishArrow(x,y){
+  moveArrow(x,y);
+  const {from,to,index}=g;
+  if(!arrowOnPerson(from)){toast('始点は人物の上に置いてください。');return;}
+  if(dist2(eyePointScreen(from),eyePointScreen(to))<5){
+    if(index==null)arrowPending=arrowPending?null:from;
+    return;
+  }
+  arrowPending=null;
+  const items=rig.arrows ??= [];
+  arrowSelected=index ?? items.length;
+  items[arrowSelected]={mode:'one',speed:.5,pattern:'smooth',...items[arrowSelected],from,to};
+  saveRig();syncArrows();
+}
+function drawArrows(){
+  const items=arrowItems(), draft=g?.type==='arrow' ? g : null;
+  function draw(a,b,mode,color,number){
+    const [x,y]=eyePointScreen(a),[u,v]=eyePointScreen(b), angle=Math.atan2(v-y,u-x);
+    ovx.beginPath();ovx.moveTo(x,y);ovx.lineTo(u,v);
+    function tip(tx,ty,d){
+      ovx.moveTo(tx-10*Math.cos(d-.52),ty-10*Math.sin(d-.52));ovx.lineTo(tx,ty);
+      ovx.lineTo(tx-10*Math.cos(d+.52),ty-10*Math.sin(d+.52));
+    }
+    tip(u,v,angle);if(mode==='both')tip(x,y,angle+Math.PI);
+    ovx.lineWidth=5;ovx.strokeStyle='#14202a';ovx.stroke();ovx.lineWidth=2.5;ovx.strokeStyle=color;ovx.stroke();
+    ovx.fillStyle=color;ovx.beginPath();ovx.arc(x,y,4.5,0,Math.PI*2);ovx.fill();
+    if(number){ovx.font='bold 13px system-ui';ovx.fillText(number,x+8,y-8);}
+  }
+  items.forEach((a,i)=>{if(i!==draft?.index)draw(a.from,a.to,a.mode,i===arrowSelected?'#ffdd74':'#6ae8ff',i+1);});
+  if(draft)draw(draft.from,draft.to,draft.mode,'#ffdd74');
+  else if(arrowPending){ovx.fillStyle='#ffdd74';ovx.beginPath();ovx.arc(...eyePointScreen(arrowPending),5,0,Math.PI*2);ovx.fill();}
+}
 function headScene(){return imgKey==='sample-char' ? sampleHead : photoEyeScene;}
 function persistHead(){
   const scene=headScene();if(!scene?.head)return;
@@ -3431,6 +3616,8 @@ $('#headPreview').oninput=e=>{e.target.nextElementSibling.textContent=e.target.v
 function syncHeadTools(){
   const map=headScene()?.head;
   $('#headTemplate').hidden=!!map || !rig || !headScene();
+  $('#headPreview').disabled=$('#headRoll').disabled=!map;
+  $('#headRoll').value=map?.roll || 0;$('#headRoll').nextElementSibling.textContent=$('#headRoll').value+'°';
   for(const [id,key,def] of [['headFeather','feather',.32],['headHeight','height',1]]){
     const el=$('#'+id);el.disabled=!map;el.value=Math.round(100*(map?.[key]??def));
     el.nextElementSibling.textContent=el.value+'%';
@@ -3439,6 +3626,10 @@ function syncHeadTools(){
 for(const [id,key] of [['headFeather','feather'],['headHeight','height']]) $('#'+id).oninput=e=>{
   const scene=headScene();if(!scene?.head)return;
   scene.head[key]=+e.target.value/100;installHeadMap(scene,scene.head);syncHeadTools();persistHead();
+};
+$('#headRoll').oninput=e=>{
+  const map=headScene()?.head;if(!map)return;
+  map.roll=+e.target.value;syncHeadTools();persistHead();dirty=true;
 };
 $('#headTemplate').onclick=()=>{
   const scene=headScene();if(!rig || !scene || scene.head)return;
@@ -3450,40 +3641,63 @@ $('#headTemplate').onclick=()=>{
   }
   installHeadMap(scene,{grid:btoa(String.fromCharCode(...grid)),box:[clamp(x-w/2,0,1-w),clamp(y-h/2,0,1-h),w,h]});persistHead();syncHeadTools();
 };
-const wireHandles=[[.5,.5],[.01,.5],[.99,.5],[.5,.01],[.5,.99]];
-function wirePoint(box,u,v){return eyePointScreen([box[0]+u*box[2],box[1]+v*box[3]]);}
+const wireHandles=[[.5,.5],[0,0],[1,0],[0,1],[1,1]];
+function wireBasis(box){
+  const roll=headRollRadians(headScene().head);
+  return [Math.cos(roll),Math.sin(roll),box[2]*img.srcW/(box[3]*img.srcH)];
+}
+function wirePoint(box,u,v){
+  const [cs,sn,aspect]=wireBasis(box), x=(u-.5)*aspect,y=v-.5;
+  return eyePointScreen([box[0]+(.5+(cs*x-sn*y)/aspect)*box[2],box[1]+(.5+sn*x+cs*y)*box[3]]);
+}
+function wireNodes(box){
+  return [...wireHandles.map(([u,v])=>wirePoint(box,u,v)),...outlineKnots(headScene().head)
+    .map(([a,r])=>wirePoint(box,.5+.5*r*Math.cos(a),.5+.5*r*Math.sin(a)))];
+}
 function drawHeadWire(){
-  const map=headScene()?.head;if(!map)return;
-  const angle=+$('#headPreview').value*Math.PI/180, depth=headScene().wireDepth;
-  const point=(r,a)=>{
-    const u=.5+.5*r*Math.cos(a),v=.5+.5*r*Math.sin(a);
-    const at=4*(Math.min(HEAD_GRID-1,Math.floor(v*HEAD_GRID))*HEAD_GRID+Math.min(HEAD_GRID-1,Math.floor(u*HEAD_GRID)));
-    const z=depth[at]/255*1.12-.40, weight=depth[at+1]/255;
+  const scene=headScene(),map=scene?.head;if(!map)return;
+  const angle=+$('#headPreview').value*Math.PI/180,depth=scene.wireDepth,knots=outlineKnots(map);
+  const point=(ratio,a)=>{
+    const r=ratio*outlineRadius(knots,a),u=.5+.5*r*Math.cos(a),v=.5+.5*r*Math.sin(a);
+    const M=HEAD_SURFACE,x=(.5+(u-.5)/1.5)*M-.5,y=(.5+(v-.5)/1.5)*M-.5;
+    const z=bilin(depth,M,M,4,0,x,y)/255*1.12-.40,weight=bilin(depth,M,M,4,1,x,y)/255;
     return wirePoint(map.box,u+weight*((Math.cos(angle)-1)*(u-.5)+Math.sin(angle)*z),v);
   };
-  const radii=[.24,.48,.98-(map.feather??.32),.98];
+  const radii=[.25,.5,1-(map.feather??.32),1];
   ovx.lineWidth=1.4;ovx.beginPath();
-  for(const r of radii)for(let i=0;i<=32;i++){const p=point(r,i*Math.PI/16);if(i)ovx.lineTo(...p);else ovx.moveTo(...p);}
-  for(let i=0;i<16;i++){ovx.moveTo(...point(0,0));for(let j=1;j<=12;j++)ovx.lineTo(...point(.98*j/12,i*Math.PI/8));}
+  for(const r of radii)for(let i=0;i<=72;i++){const p=point(r,i*Math.PI/36);if(i)ovx.lineTo(...p);else ovx.moveTo(...p);}
+  for(const [a] of knots){ovx.moveTo(...point(0,a));for(let j=1;j<=12;j++)ovx.lineTo(...point(j/12,a));}
   ovx.strokeStyle='#42f4de';ovx.stroke();
-  for(const [u,v] of wireHandles){ovx.beginPath();ovx.arc(...wirePoint(map.box,u,v),6,0,Math.PI*2);ovx.fillStyle='#fff';ovx.fill();ovx.strokeStyle='#17665c';ovx.stroke();}
+  wireNodes(map.box).forEach((p,i)=>{
+    ovx.beginPath();ovx.arc(...p,i<5?6:5.5,0,Math.PI*2);
+    ovx.fillStyle=i<5?'#fff':'#42f4de';ovx.fill();ovx.strokeStyle='#153f41';ovx.stroke();
+  });
 }
 function startWire(x,y){
   const map=headScene()?.head;if(!map)return false;
   let sel=-1,best=24;
-  wireHandles.forEach(([u,v],i)=>{const d=dist2([x,y],wirePoint(map.box,u,v));if(d<best){sel=i;best=d;}});
+  wireNodes(map.box).forEach((point,i)=>{const d=dist2([x,y],point);if(d<best){sel=i;best=d;}});
   if(sel<0)return false;
-  g={type:'wire',sel,x,y,box:map.box.slice()};return true;
+  g={type:'wire',sel,x,y,box:map.box.slice(),knots:outlineKnots(map)};return true;
 }
 function moveWire(x,y){
   const scene=headScene(),[l,t,w,h]=g.box,[,,iw,ih]=imageRect(),dx=(x-g.x)/iw,dy=(y-g.y)/ih;
-  let left=l,right=l+w,top=t,bottom=t+h;
-  if(!g.sel){left=clamp(l+dx,0,1-w);right=left+w;top=clamp(t+dy,0,1-h);bottom=top+h;}
-  if(g.sel===1)left=clamp(l+dx,0,right-.01);
-  if(g.sel===2)right=clamp(right+dx,l+.01,1);
-  if(g.sel===3)top=clamp(t+dy,0,bottom-.01);
-  if(g.sel===4)bottom=clamp(bottom+dy,t+.01,1);
-  scene.head.box=[left,top,right-left,bottom-top];dirty=true;
+  const [cs,sn,aspect]=wireBasis(g.box),lx=(cs*dx/w*aspect+sn*dy/h)/aspect,ly=-sn*dx/w*aspect+cs*dy/h;
+  if(g.sel>=wireHandles.length){
+    const i=g.sel-wireHandles.length,[a,r]=g.knots[i],nominal=i*WIRE_STEP;
+    const u=r*Math.cos(a)+2*lx,v=r*Math.sin(a)+2*ly;
+    const angle=Math.atan2(v,u)-nominal;
+    scene.head.outline=g.knots.map(([angle,radius],j)=>j===i ?
+      [clamp(Math.atan2(Math.sin(angle),Math.cos(angle)),-WIRE_STEP*.43,WIRE_STEP*.43),clamp(Math.hypot(u,v),.57,1.43)] :
+      [angle-j*WIRE_STEP,radius]);
+    installHeadMap(scene,scene.head);
+  } else if(!g.sel){
+    scene.head.box=[clamp(l+dx,0,1-w),clamp(t+dy,0,1-h),w,h];
+  } else {
+    const [u,v]=wireHandles[g.sel], ws=clamp(w+lx*w*(u?1:-1),.02,1), hs=clamp(h+ly*h*(v?1:-1),.02,1);
+    scene.head.box=[clamp(l+dx*.5+(w-ws)*.5,0,1-ws),clamp(t+dy*.5+(h-hs)*.5,0,1-hs),ws,hs];
+  }
+  dirty=true;
 }
 function eyePointScreen(p) {
   const [x,y,w,h] = imageRect();
@@ -3618,7 +3832,7 @@ async function importRigFile(file) {
     let j = JSON.parse(await file.text());
     if (Array.isArray(j)) j = j[0];
     let r = null;
-    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', ...(Number.isFinite(j.boneFollow)?{boneFollow:j.boneFollow}:{}), ...(Number.isFinite(j.boneStretch)?{boneStretch:j.boneStretch}:{}), disabledBones:Array.isArray(j.disabledBones)?j.disabledBones.filter(n=>JN.includes(n)):[], ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
+    if (validRig(j)) r = { v: 1, j: j.j, eyes: validEyes(j.eyes) ? j.eyes : null, parts: { head: true, body: true, arms: true, legs: true, ...j.parts }, src: 'JSON', arrows:cleanArrows(j.arrows), arrowsOn:j.arrowsOn!==false, ...(Number.isFinite(j.boneFollow)?{boneFollow:j.boneFollow}:{}), ...(Number.isFinite(j.boneStretch)?{boneStretch:j.boneStretch}:{}), disabledBones:Array.isArray(j.disabledBones)?j.disabledBones.filter(n=>JN.includes(n)):[], ...(j.soft && typeof j.soft === 'object' ? { soft: j.soft } : {}) };
     else if (j && Array.isArray(j.people) && j.people[0]?.pose_keypoints_2d) {
       const k = j.people[0].pose_keypoints_2d, cw = j.canvas_width || img.srcW, ch = j.canvas_height || img.srcH;
       const px = k.some((v, i) => i % 3 !== 2 && v > 1.5);
@@ -3672,7 +3886,8 @@ function drawOverlay() {
   }
   // 画像の枠（縮小すると、外にも骨格の点を置ける）
   ovx.setLineDash([6, 6]); ovx.lineWidth = 1.5; ovx.strokeStyle = 'rgba(255,255,255,.6)'; ovx.strokeRect(x0, y0, iw, ih); ovx.setLineDash([]);
-  if(editMode==='head')drawHeadWire();
+  if(editMode==='arrows')drawArrows();
+  else if(editMode==='head')drawHeadWire();
   else if (editMode === 'eyes' || editMode === 'mouth') drawEyeGuide();
   else {
     if (mask && !cutM) { ovx.globalAlpha = paint ? 0.55 : 0.3; ovx.drawImage(mask.cv, x0, y0, iw, ih); ovx.globalAlpha = 1; }
@@ -3731,6 +3946,8 @@ function updateRigBar() {
   document.querySelectorAll('[data-emode]').forEach((b) => b.classList.toggle('on', b.dataset.emode === editMode));
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
   document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
+  $('#arrowTools').hidden=editMode!=='arrows';
+  if(editMode==='arrows')syncArrows();
   $('#headTools').hidden=editMode!=='head';
   $('[data-emode="head"]').hidden=!headScene();
   if(editMode==='head')syncHeadTools();
@@ -3746,13 +3963,13 @@ function updateRigBar() {
     $('#softPair').parentElement.hidden = !m;
     $('#btnSoftAll').disabled = !rig.soft || Object.values(rig.soft).every((x) => x === 1);
   }
-  $('#rigHint').textContent = editMode==='head' ? (headScene()?.head ? '中央の点で頭部を移動、上下左右の点で輪郭を合わせます。外側の輪まで徐々に変形が弱くなります。' : '頭部の検出後に調整できます。骨格から範囲を作ることもできます。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
+  $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? '人物の上から矢印を引くか、始点と終点を順にタップします。端をドラッグすると調整できます。「完了」で再生します。' : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '頭部の検出後に調整できます。骨格から範囲を作ることもできます。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
     : editMode === 'eyes' ? '頭の骨格から両目と口を一括配置できます。ピンチで拡大し、ずれた点をドラッグします。'
     : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '固定する関節を順にタップします。緑の枠がピン留め中です。もう一度タップすると外れます。' : rig ? HINT.bone : HINT.bone0;
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth; syncFine('cutThr');
 }
-function setEditMode(m) { editMode = m; cursor = null; placingEyePoint = previewMouth = false; updateRigBar(); dirty = true; }
+function setEditMode(m) { arrowPending=null; editMode = m; cursor = null; placingEyePoint = previewMouth = false; updateRigBar(); dirty = true; }
 // 編集用の表示：画像全体が下の操作パネルより上に、まわりに余白をとって収まるように縮める
 function editFit() {
   const r = $('#rigbar').getBoundingClientRect(), top = 14 + ($('#safeProbe').offsetHeight || 0), bottom = (r.height ? r.top : SH) - 14;
@@ -3763,7 +3980,7 @@ function editFit() {
 function fitEdit() { if (!rigEdit || !img) return; const f = editFit(); animateTo(f.z, f.ax, f.ay); }
 function openRigEdit() {
   if (!img || motionReady!==img.src) return;
-  pinEditing=false; pull=null;
+  pinEditing=false; pull=null; arrowPending=null;
   editPrev = { zoom: view.zoom, ax: view.ax, ay: view.ay };
   rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
   closePanel(); updateRigBar(); updateUI(); dirty = true;
@@ -3772,6 +3989,8 @@ function openRigEdit() {
 function endRigEdit(apply = true) {
   if (!rigEdit) return;
   if (g?.type === 'eye' && apply) commitEyePoint();
+  if(g?.type==='arrow' || g?.type==='wire')g=null;
+  arrowPending=null;
   if (g?.type === 'paint' || g?.type === 'joint' || g?.type === 'eye') g = null;
   rigEdit = false; cursor = null; document.body.classList.remove('rig-edit'); $('#rigbar').hidden = true;
   ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
