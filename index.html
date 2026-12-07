@@ -111,7 +111,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.12</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.13</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -168,11 +168,13 @@
     <label class="grp">動点<select id="arrowSelect"></select></label>
     <label class="grp">方向<select id="arrowMode"><option value="one">一方向</option><option value="both">双方向</option></select></label>
     <label class="grp">速さ<input type="range" id="arrowSpeed" min="0.1" max="2" value="0.5" step="0.1"><output id="arrowRate"></output></label>
+    <label class="grp">開始の遅れ<input type="range" id="arrowDelay" min="0" max="5" step="0.05" value="0"><output id="arrowDelayOut"></output></label>
     <label class="grp">パターン<select id="arrowPattern"><option value="smooth">なめらか</option><option value="even">一定</option><option value="pulse">間をおく</option></select></label>
     <button class="btn" id="arrowRemove">選んだ動点を外す</button>
     <label class="grp"><input type="checkbox" id="arrowPlay" checked>閲覧中に再生</label>
   </div>
   <div class="row" id="headTools" hidden>
+    <label class="grp">編集する点<select id="headPointMode"><option value="outline">頭の輪郭</option><option value="face">目・鼻・耳・口</option></select></label>
     <button class="btn" id="headTemplate">骨格から頭の範囲を作る</button>
     <label class="grp">境目のぼかし<input type="range" id="headFeather" min="10" max="85" value="32"><output></output></label>
     <label class="grp">頭の傾き<input type="range" id="headRoll" min="-60" max="60" value="0"><output>0°</output></label>
@@ -314,7 +316,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.12';
+const VERSION = '0.9.13';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -2522,7 +2524,7 @@ function boneAffines(W,dragAngles=pull?.angles) {
       const [ux, uy] = geo.dir[0], e = phys.breath, s00 = 1 + e * ux * ux, s01 = e * ux * uy, s11 = 1 + e * uy * uy;
       [m00, m01, m10, m11] = [m00 * s00 + m01 * s01, m00 * s01 + m01 * s11, m10 * s00 + m11 * s01, m10 * s01 + m11 * s11];
     }
-    const e=dragAngles && pull ? (pull.auto ? pull.extensions[b] :
+    const e=dragAngles && pull ? (pull.auto ? (dragAngles===pull.targets ? pull.extensionTargets[b] : pull.extensions[b]) :
       pull.bone===b ? (dragAngles===pull.targets ? pull.extensionGoal : pull.extension) : 0) : 0;
     if(e){
       const [ux,uy]=geo.dir[b], x=m00*ux+m01*uy,y=m10*ux+m11*uy;
@@ -2812,29 +2814,55 @@ function stepArrows(W,dt){
     });
     W.arrowTime=0; W.arrowNext=0;
   }
-  const sources=W.arrowSources;
+  W.arrowTime+=dt;
+  const sources=W.arrowSources.filter(({arrow})=>W.arrowTime>=arrow.delay);
   if(!sources.length)return;
   const result=pull || (pull={...makePull(sources[0].arrow.from),auto:true,
     extensions:new Float64Array(NB),extensionTargets:new Float64Array(NB),lastExtensions:new Float64Array(NB),chain:[]});
   result.playing=true;
-  W.arrowTime+=dt;
   if(W.arrowTime<W.arrowNext)return;
   W.arrowNext=W.arrowTime+1/30;
   result.targets.fill(0);result.extensionTargets.fill(0);result.shiftGoal.fill(0);result.drive.fill(0);
-  const counts=new Uint8Array(NB), grips=new Uint8Array(NB);
+  const counts=new Float64Array(NB), grips=new Float64Array(NB);
+  let totalWeight=0;
   try {
     for(const {arrow,pose} of sources){
       pull=pose;
-      const gain=arrowWave(arrow,W.arrowTime);
+      const elapsed=W.arrowTime-arrow.delay, gain=arrowWave(arrow,elapsed);
+      pose.influence=smoothstep(0,.12,elapsed);totalWeight+=pose.influence;
       aimPull((arrow.to[0]-arrow.from[0])*W.asp*gain,(arrow.to[1]-arrow.from[1])*gain);
-      for(const b of pose.chain){result.targets[b]+=pose.targets[b];counts[b]++;}
-      result.extensionTargets[pose.bone]+=pose.extensionGoal;grips[pose.bone]++;
-      for(let i=0;i<2;i++){result.shiftGoal[i]+=pose.shiftGoal[i]/sources.length;result.drive[i]+=pose.drive[i]/sources.length;}
+      for(const b of pose.chain){result.targets[b]+=pose.targets[b]*pose.influence;counts[b]+=pose.influence;}
+      result.extensionTargets[pose.bone]+=pose.extensionGoal*pose.influence;grips[pose.bone]+=pose.influence;
+      for(let i=0;i<2;i++){result.shiftGoal[i]+=pose.shiftGoal[i]*pose.influence;result.drive[i]+=pose.drive[i]*pose.influence;}
     }
   } finally {pull=result;}
+  if(totalWeight>0)for(let i=0;i<2;i++){result.shiftGoal[i]/=totalWeight;result.drive[i]/=totalWeight;}
   for(let b=0;b<NB;b++){
     if(counts[b])result.targets[b]/=counts[b];
     if(grips[b])result.extensionTargets[b]/=grips[b];
+  }
+  // 合成後の腰と親骨の姿勢で残差を解く。独立に解いた角度を平均するだけだと、
+  // 先行する動点が肩を運び、後の動点の逆方向の半周期が消える場合がある。
+  if(sources.length>1)refineArrowPose(W,result,sources);
+}
+function refineArrowPose(W,result,sources){
+  const torque=new Float64Array(NB), inertia=new Float64Array(NB);
+  for(let pass=0;pass<5;pass++){
+    boneAffines(W,result.targets);torque.fill(0);inertia.fill(0);
+    for(const {pose} of sources){
+      const grip=bonePoint(W,pose.bone,pose.grip);
+      const dx=pose.origin[0]+pose.drive[0]-grip[0],dy=pose.origin[1]+pose.drive[1]-grip[1];
+      for(const b of pose.chain){
+        const pivot=bonePoint(W,b,W.g.P[BONES[b].a]),rx=grip[0]-pivot[0],ry=grip[1]-pivot[1];
+        const weight=b===pose.bone ? 1 : rigValue('boneFollow')/100;
+        torque[b]+=pose.influence*weight*(rx*dy-ry*dx);
+        inertia[b]+=pose.influence*(rx*rx+ry*ry);
+      }
+    }
+    for(let b=0;b<NB;b++)if(inertia[b]>.00001){
+      const limit=pullLimits[BONES[b].ph]*Math.min(1.2,softOf(BONES[b].a));
+      result.targets[b]=clamp(result.targets[b]+.38*torque[b]/(inertia[b]+.0001),-limit,limit);
+    }
   }
 }
 function arrowWave(arrow,time){
@@ -3348,7 +3376,12 @@ function makeHeadMap(points,scene) {
     }
     bytes[at]=Math.round(255*clamp((sum/16+0.40)/1.12,0,1));
   }
-  return { box, grid:btoa(String.fromCharCode(...bytes)) };
+  // 奥行きの元画像に対応する基準点を頭の枠内に保存する。耳は耳の付け根を使う。
+  const center=(i,j=i)=>[(.5*(mesh[i][0]+mesh[j][0])-l)/bw,(.5*(mesh[i][1]+mesh[j][1])-t)/bh];
+  const leftToRight=(a,b)=>[a,b].sort((p,q)=>p[0]-q[0]);
+  const faceBase=[...leftToRight(center(33,133),center(362,263)),center(1),
+    ...leftToRight(center(234),center(454)),center(13,14)];
+  return { box, faceBase, grid:btoa(String.fromCharCode(...bytes)) };
 }
 const WIRE_COUNT=12, HEAD_SURFACE=112, WIRE_STEP=2*Math.PI/WIRE_COUNT;
 const headRollRadians=map=>clamp(Number.isFinite(map.roll)?map.roll:0,-60,60)*Math.PI/180;
@@ -3367,6 +3400,19 @@ function outlineRadius(knots,angle){
     if(a<=h || i+1===knots.length)return r+(next[1]-r)*smoothstep(l,h,a);
   }
 }
+const FACE_NAMES=['左目','右目','鼻先','左耳','右耳','口'];
+const FACE_TEMPLATE=[[.32,.52],[.68,.52],[.50,.64],[.075,.55],[.925,.55],[.50,.76]];
+function facePoints(map,field){
+  const pts=map[field];
+  return Array.isArray(pts) && pts.length===6 && pts.every(p=>Array.isArray(p) && p.length===2 && p.every(v=>Number.isFinite(v) && v>=-.2 && v<=1.2)) ?
+    pts : field==='faceBase' ? FACE_TEMPLATE : facePoints(map,'faceBase');
+}
+// 新しく指定した点で元の深さを読み、点の間の変位をなめらかに補間する。
+function faceDepthWarp(map){
+  if(!map.facePoints)return null;
+  const src=facePoints(map,'faceBase'),dst=facePoints(map,'facePoints');
+  return dst.map(([x,y],i)=>[x,y,src[i][0]-x,src[i][1]-y]);
+}
 function installHeadMap(scene,map) {
   if (!Array.isArray(map.box) || map.box.length !== 4 || !map.box.every(v => Number.isFinite(v) && v >= 0 && v <= 1) ||
       map.box[2] <= 0 || map.box[3] <= 0 || typeof map.grid !== 'string') return;
@@ -3374,15 +3420,29 @@ function installHeadMap(scene,map) {
   try { bytes=atob(map.grid); } catch { return; }
   const N=HEAD_GRID;
   if (bytes.length !== N*N) return;
+  if(!map.faceBase && scene===sampleHead){
+    map.faceBase=[[826,600],[974,600],[900,645],[721,602],[1079,602],[900,692]].map(([x,y])=>[(x-680)/440,(y-320)/470]);
+  }
   const M=HEAD_SURFACE, data=new Uint8Array(M*M*4), knots=outlineKnots(map);
   const feather=clamp(map.feather??.32,.1,.85),height=clamp(map.height??1,.2,1.8);
-  const grid=Uint8Array.from(bytes,c=>c.charCodeAt(0));
+  const grid=Uint8Array.from(bytes,c=>c.charCodeAt(0)), face=faceDepthWarp(map);
   for (let y=0;y<M;y++) for (let x=0;x<M;x++) {
     const xx=(2*(x+.5)/M-1)*1.5, yy=(2*(y+.5)/M-1)*1.5;
     const angle=Math.atan2(yy,xx), r=Math.hypot(xx,yy), edge=outlineRadius(knots,angle);
     // 内側の顔の奥行きは保ち、輪郭に近い部分だけ編集した形に合わせる。
     const scale=1+(.98/edge-1)*smoothstep(.28,edge,r);
-    const z=bilin(grid,N,N,1,0,(xx*scale*.5+.5)*N-.5,(yy*scale*.5+.5)*N-.5);
+    let u=xx*scale*.5+.5,v=yy*scale*.5+.5;
+    if(face){
+      let dx=0,dy=0,sum=1;
+      for(const [px,py,du,dv] of face){
+        const dist=(xx*.5+.5-px)**2+(yy*.5+.5-py)**2;
+        const w=.0006/(dist*dist+1e-10);
+        dx+=w*du;dy+=w*dv;sum+=w;
+      }
+      const fade=1-smoothstep(.90,1.25,r/edge);
+      u+=fade*dx/sum;v+=fade*dy/sum;
+    }
+    const z=bilin(grid,N,N,1,0,u*N-.5,v*N-.5);
     const at=(y*M+x)*4;
     data[at]=clamp(Math.round((z-91)*height+91),0,255);
     data[at+1]=Math.round(255*(1-smoothstep(edge*(1-feather),edge,r)));
@@ -3531,7 +3591,7 @@ function cleanArrows(items){
   if(!Array.isArray(items))return [];
   return items.filter(a=>arrowUV(a?.from) && arrowUV(a?.to) && dist2(a.from,a.to)>1e-5).slice(0,MAX_ARROWS)
     .map(a=>({from:a.from,to:a.to,mode:a.mode==='both'?'both':'one',
-      speed:clamp(Number.isFinite(a.speed)?a.speed:.5,.1,2),pattern:['smooth','even','pulse'].includes(a.pattern)?a.pattern:'smooth'}));
+      delay:clamp(Number.isFinite(a.delay)?a.delay:0,0,5),speed:clamp(Number.isFinite(a.speed)?a.speed:.5,.1,2),pattern:['smooth','even','pulse'].includes(a.pattern)?a.pattern:'smooth'}));
 }
 let arrowSelected=0,arrowPending=null;
 const arrowItems=()=>rig?.arrows || [];
@@ -3541,20 +3601,25 @@ function arrowOnPerson([x,y]){
 function syncArrows(){
   const items=arrowItems(), select=$('#arrowSelect');
   arrowSelected=clamp(arrowSelected,0,Math.max(0,items.length-1));
-  if(select.options.length!==items.length || !items.length){
+  if(select.options.length!==Math.max(1,items.length) || select.options[0]?.value!==(items.length?'0':'')){
     select.replaceChildren(...(items.length ? items.map((_,i)=>new Option('動点 '+(i+1),i)) : [new Option('未設定','')]));
   }
   const a=items[arrowSelected];select.value=a ? String(arrowSelected) : '';
   $('#arrowMode').value=a?.mode || 'one';$('#arrowPattern').value=a?.pattern || 'smooth';
   $('#arrowSpeed').value=a?.speed ?? .5;$('#arrowRate').textContent=a ? a.speed.toFixed(1)+' 回/秒' : '';
-  for(const id of ['arrowSelect','arrowMode','arrowPattern','arrowSpeed','arrowRemove','arrowPlay'])$('#'+id).disabled=!a;
+  $('#arrowDelay').value=a?.delay ?? 0;$('#arrowDelayOut').textContent=a ? (+$('#arrowDelay').value).toFixed(2)+' 秒' : '';
+  for(const id of ['arrowDelay','arrowSelect','arrowMode','arrowPattern','arrowSpeed','arrowRemove','arrowPlay'])$('#'+id).disabled=!a;
   $('#arrowPlay').checked=rig?.arrowsOn!==false;
 }
 $('#arrowSelect').onchange=e=>{arrowSelected=+e.target.value;arrowPending=null;syncArrows();};
-for(const [id,key] of [['arrowMode','mode'],['arrowPattern','pattern'],['arrowSpeed','speed']])$('#'+id).oninput=e=>{
-  const a=arrowItems()[arrowSelected];if(!a)return;
-  a[key]=key==='speed'?+e.target.value:e.target.value;saveRig();syncArrows();
-};
+for(const [id,key] of [['arrowMode','mode'],['arrowPattern','pattern'],['arrowSpeed','speed'],['arrowDelay','delay']]){
+  const el=$('#'+id);
+  const update=()=>{
+    const a=arrowItems()[arrowSelected];if(!a)return;
+    a[key]=el.type==='range'?+el.value:el.value;saveRig();syncArrows();
+  };
+  el.oninput=el.onchange=update;
+}
 $('#arrowRemove').onclick=()=>{if(!rig?.arrows)return;rig.arrows.splice(arrowSelected,1);arrowPending=null;saveRig();syncArrows();};
 $('#arrowPlay').onchange=e=>{if(rig){rig.arrowsOn=e.target.checked;saveRig();}};
 function arrowPoint(x,y){return screenToUV(x,y,effCenter(),view.zoom).map(v=>clamp(v,0,1));}
@@ -3562,7 +3627,7 @@ function startArrow(x,y){
   if(!rig || !cut)return false;
   const items=arrowItems(), p=arrowPoint(x,y);
   // 先に始点をタップした場合は、次のタップを終点にする。
-  if(arrowPending){g={type:'arrow',from:arrowPending,to:p};return true;}
+  if(arrowPending){g={type:'arrow',from:arrowPending,to:p,mode:items[arrowSelected]?.mode};return true;}
   let hit=null,best=16;
   items.forEach((a,i)=>{for(const end of ['from','to']){
     const d=dist2([x,y],eyePointScreen(a[end]));
@@ -3571,7 +3636,7 @@ function startArrow(x,y){
   if(hit){arrowSelected=hit.index;g={type:'arrow',...hit};syncArrows();return true;}
   if(items.length>=MAX_ARROWS){toast('動点は1枚につき12個まで置けます。');return true;}
   if(!arrowOnPerson(p)){toast('矢印の始点を切り抜いた人物の上に置いてください。');return true;}
-  g={type:'arrow',from:p,to:p};return true;
+  g={type:'arrow',from:p,to:p,mode:items[arrowSelected]?.mode};return true;
 }
 function moveArrow(x,y){g[g.end || 'to']=arrowPoint(x,y);}
 function finishArrow(x,y){
@@ -3584,20 +3649,23 @@ function finishArrow(x,y){
   }
   arrowPending=null;
   const items=rig.arrows ??= [];
+  const prior=items[arrowSelected];
   arrowSelected=index ?? items.length;
-  items[arrowSelected]={mode:'one',speed:.5,pattern:'smooth',...items[arrowSelected],from,to};
+  items[arrowSelected]={mode:prior?.mode || 'one',speed:prior?.speed ?? .5,pattern:prior?.pattern || 'smooth',
+    delay:prior ? Math.min(5,(prior.delay || 0)+.15) : 0,...items[arrowSelected],from,to};
   saveRig();syncArrows();
 }
 function drawArrows(){
   const items=arrowItems(), draft=g?.type==='arrow' ? g : null;
   function draw(a,b,mode,color,number){
     const [x,y]=eyePointScreen(a),[u,v]=eyePointScreen(b), angle=Math.atan2(v-y,u-x);
-    ovx.beginPath();ovx.moveTo(x,y);ovx.lineTo(u,v);
+    const bx=mode==='both' ? 2*x-u : x,by=mode==='both' ? 2*y-v : y;
+    ovx.beginPath();ovx.moveTo(bx,by);ovx.lineTo(u,v);
     function tip(tx,ty,d){
       ovx.moveTo(tx-10*Math.cos(d-.52),ty-10*Math.sin(d-.52));ovx.lineTo(tx,ty);
       ovx.lineTo(tx-10*Math.cos(d+.52),ty-10*Math.sin(d+.52));
     }
-    tip(u,v,angle);if(mode==='both')tip(x,y,angle+Math.PI);
+    tip(u,v,angle);if(mode==='both')tip(bx,by,angle+Math.PI);
     ovx.lineWidth=5;ovx.strokeStyle='#14202a';ovx.stroke();ovx.lineWidth=2.5;ovx.strokeStyle=color;ovx.stroke();
     ovx.fillStyle=color;ovx.beginPath();ovx.arc(x,y,4.5,0,Math.PI*2);ovx.fill();
     if(number){ovx.font='bold 13px system-ui';ovx.fillText(number,x+8,y-8);}
@@ -3612,10 +3680,13 @@ function persistHead(){
   if(scene===sampleHead){try{localStorage.setItem('nozoki.sampleHead',JSON.stringify(scene.head));}catch{}}
   else savePhotoEyes(scene);
 }
+$('#headPointMode').onchange=()=>{g=null;updateRigBar();dirty=true;};
 $('#headPreview').oninput=e=>{e.target.nextElementSibling.textContent=e.target.value+'°';dirty=true;};
 function syncHeadTools(){
   const map=headScene()?.head;
-  $('#headTemplate').hidden=!!map || !rig || !headScene();
+  $('#headPointMode').disabled=!map;
+  $('#headTemplate').hidden=!!map || !headScene();
+  $('#headTemplate').textContent=rig ? '骨格から頭の範囲を作る' : '手動で顔の範囲を作る';
   $('#headPreview').disabled=$('#headRoll').disabled=!map;
   $('#headRoll').value=map?.roll || 0;$('#headRoll').nextElementSibling.textContent=$('#headRoll').value+'°';
   for(const [id,key,def] of [['headFeather','feather',.32],['headHeight','height',1]]){
@@ -3632,12 +3703,17 @@ $('#headRoll').oninput=e=>{
   map.roll=+e.target.value;syncHeadTools();persistHead();dirty=true;
 };
 $('#headTemplate').onclick=()=>{
-  const scene=headScene();if(!rig || !scene || scene.head)return;
-  const asp=img.srcW/img.srcH,[x,y]=rig.j.head, h=clamp(dist2([x*asp,y],[rig.j.neck[0]*asp,rig.j.neck[1]])*2.2,.04,.9),w=Math.min(.95,h*.82/asp);
+  const scene=headScene();if(!scene || scene.head)return;
+  const asp=img.srcW/img.srcH,[x,y]=rig?.j.head || [.5,.38];
+  const h=rig ? clamp(dist2([x*asp,y],[rig.j.neck[0]*asp,rig.j.neck[1]])*2.2,.04,.9) : .32;
+  const w=Math.min(.95,h*.82/asp);
   const grid=new Uint8Array(HEAD_GRID**2);
   for(let i=0;i<grid.length;i++){
     const u=2*((i%HEAD_GRID)+.5)/HEAD_GRID-1,v=2*(Math.floor(i/HEAD_GRID)+.5)/HEAD_GRID-1;
-    grid[i]=Math.round(255*(.4+.36*Math.sqrt(Math.max(0,1-u*u-v*v)))/1.12);
+    const depth=.36*Math.sqrt(Math.max(0,1-u*u-v*v));
+    const nx=(u+1)/2-.50,ny=(v+1)/2-.64;
+    const nose=.13*Math.exp(-((nx/.075)**2+(ny/.10)**2));
+    grid[i]=Math.round(255*(.4+depth+nose)/1.12);
   }
   installHeadMap(scene,{grid:btoa(String.fromCharCode(...grid)),box:[clamp(x-w/2,0,1-w),clamp(y-h/2,0,1-h),w,h]});persistHead();syncHeadTools();
 };
@@ -3654,6 +3730,14 @@ function wireNodes(box){
   return [...wireHandles.map(([u,v])=>wirePoint(box,u,v)),...outlineKnots(headScene().head)
     .map(([a,r])=>wirePoint(box,.5+.5*r*Math.cos(a),.5+.5*r*Math.sin(a)))];
 }
+function faceNodes(scene){
+  const map=scene.head,angle=+$('#headPreview').value*Math.PI/180,M=HEAD_SURFACE;
+  return facePoints(map,'facePoints').map(([u,v])=>{
+    const x=(.5+(u-.5)/1.5)*M-.5,y=(.5+(v-.5)/1.5)*M-.5;
+    const z=bilin(scene.wireDepth,M,M,4,0,x,y)/255*1.12-.40,weight=bilin(scene.wireDepth,M,M,4,1,x,y)/255;
+    return wirePoint(map.box,u+weight*((Math.cos(angle)-1)*(u-.5)+Math.sin(angle)*z),v);
+  });
+}
 function drawHeadWire(){
   const scene=headScene(),map=scene?.head;if(!map)return;
   const angle=+$('#headPreview').value*Math.PI/180,depth=scene.wireDepth,knots=outlineKnots(map);
@@ -3668,6 +3752,16 @@ function drawHeadWire(){
   for(const r of radii)for(let i=0;i<=72;i++){const p=point(r,i*Math.PI/36);if(i)ovx.lineTo(...p);else ovx.moveTo(...p);}
   for(const [a] of knots){ovx.moveTo(...point(0,a));for(let j=1;j<=12;j++)ovx.lineTo(...point(j/12,a));}
   ovx.strokeStyle='#42f4de';ovx.stroke();
+  if($('#headPointMode').value==='face'){
+    const nodes=faceNodes(scene);ovx.beginPath();
+    for(const [a,b] of [[3,0],[0,1],[1,4],[0,2],[1,2],[2,5],[3,5],[4,5]]){ovx.moveTo(...nodes[a]);ovx.lineTo(...nodes[b]);}
+    ovx.strokeStyle='#ffcf77';ovx.stroke();
+    nodes.forEach(([x,y],i)=>{
+      ovx.beginPath();ovx.arc(x,y,6,0,2*Math.PI);ovx.fillStyle='#ffd36d';ovx.fill();ovx.lineWidth=2;ovx.strokeStyle='#493118';ovx.stroke();
+      ovx.font='bold 12px system-ui';ovx.lineWidth=3;ovx.strokeText(FACE_NAMES[i],x+7,y-6);ovx.fillText(FACE_NAMES[i],x+7,y-6);
+    });
+    return;
+  }
   wireNodes(map.box).forEach((p,i)=>{
     ovx.beginPath();ovx.arc(...p,i<5?6:5.5,0,Math.PI*2);
     ovx.fillStyle=i<5?'#fff':'#42f4de';ovx.fill();ovx.strokeStyle='#153f41';ovx.stroke();
@@ -3676,14 +3770,19 @@ function drawHeadWire(){
 function startWire(x,y){
   const map=headScene()?.head;if(!map)return false;
   let sel=-1,best=24;
-  wireNodes(map.box).forEach((point,i)=>{const d=dist2([x,y],point);if(d<best){sel=i;best=d;}});
+  const face=$('#headPointMode').value==='face';
+  (face ? faceNodes(headScene()) : wireNodes(map.box)).forEach((point,i)=>{const d=dist2([x,y],point);if(d<best){sel=i;best=d;}});
   if(sel<0)return false;
-  g={type:'wire',sel,x,y,box:map.box.slice(),knots:outlineKnots(map)};return true;
+  g={type:'wire',sel,x,y,box:map.box.slice(),knots:outlineKnots(map),face:face ? facePoints(map,'facePoints').map(p=>p.slice()) : null};return true;
 }
 function moveWire(x,y){
   const scene=headScene(),[l,t,w,h]=g.box,[,,iw,ih]=imageRect(),dx=(x-g.x)/iw,dy=(y-g.y)/ih;
   const [cs,sn,aspect]=wireBasis(g.box),lx=(cs*dx/w*aspect+sn*dy/h)/aspect,ly=-sn*dx/w*aspect+cs*dy/h;
-  if(g.sel>=wireHandles.length){
+  if(g.face){
+    const [u,v]=g.face[g.sel];
+    scene.head.facePoints=g.face.map((p,i)=>i===g.sel ? [clamp(u+lx,-.2,1.2),clamp(v+ly,-.2,1.2)] : p);
+    installHeadMap(scene,scene.head);
+  } else if(g.sel>=wireHandles.length){
     const i=g.sel-wireHandles.length,[a,r]=g.knots[i],nominal=i*WIRE_STEP;
     const u=r*Math.cos(a)+2*lx,v=r*Math.sin(a)+2*ly;
     const angle=Math.atan2(v,u)-nominal;
@@ -3963,7 +4062,7 @@ function updateRigBar() {
     $('#softPair').parentElement.hidden = !m;
     $('#btnSoftAll').disabled = !rig.soft || Object.values(rig.soft).every((x) => x === 1);
   }
-  $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? '人物の上から矢印を引くか、始点と終点を順にタップします。端をドラッグすると調整できます。「完了」で再生します。' : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '頭部の検出後に調整できます。骨格から範囲を作ることもできます。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
+  $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? '人物の上から矢印を引くか、始点と終点を順にタップします。端をドラッグすると調整できます。「完了」で再生します。' : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? $('#headPointMode').value==='face' ? '金色の点を両目の中心・鼻先・両耳の付け根・口の中心に合わせます。左右は画面上の向きです。' : '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '自動検出を待つか、範囲を作って顔の位置に合わせてください。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
     : editMode === 'eyes' ? '頭の骨格から両目と口を一括配置できます。ピンチで拡大し、ずれた点をドラッグします。'
     : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '固定する関節を順にタップします。緑の枠がピン留め中です。もう一度タップすると外れます。' : rig ? HINT.bone : HINT.bone0;
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
