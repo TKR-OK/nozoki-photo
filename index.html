@@ -30,6 +30,10 @@
     transition: opacity .25s, transform .25s; }
   #bar::-webkit-scrollbar { display: none; }
   #bar .sp { flex: 1; }
+  #bar {right:calc(72px + env(safe-area-inset-right));touch-action:pan-x}
+  #btnSettings {position:fixed;right:max(8px,env(safe-area-inset-right));top:max(10px,env(safe-area-inset-top));z-index:7}
+  #bar[hidden] + #btnSettings {display:none}
+  #panelBackgroundStatus {display:block;overflow-wrap:anywhere}
   body.ui-hidden #bar, body.ui-hidden #notice { opacity: 0; transform: translateY(-8px); pointer-events: none; }
   body.ui-hidden #notice { transform: translate(-50%, 8px); }
   #start { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -121,7 +125,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.18</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.19</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -143,8 +147,8 @@
   <span class="sp"></span>
   <button class="btn" id="btnMotion">傾き: オフ</button>
   <button class="btn" id="btnRecenter">基準リセット</button>
-  <button class="btn" id="btnSettings">設定</button>
 </div>
+<button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">設定</button>
 
 <div id="notice"></div>
 <dialog id="imageChooser" style="max-height:78dvh;max-width:90vw;overflow:auto;touch-action:pan-y;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:12px">
@@ -272,6 +276,8 @@
   <button class="btn" id="btnShowSetup">画像の初期設定</button>
   <label class="chk"><input type="checkbox" data-k="setupOnOpen">新しい画像で初期設定を開く</label>
   <label class="chk"><input type="checkbox" data-k="autoBackground">切り抜き確定後に背景を自動でAI補完（初回モデル約28 MB）</label>
+  <output id="panelBackgroundStatus" role="status"></output>
+  <button class="btn" id="panelBackgroundAI" disabled>AIで背景を補完</button>
 
   <h3>見え方</h3>
   <div class="field"><div class="lab"><span>立体感（手前と奥のずれ）</span><output></output></div>
@@ -358,7 +364,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.18';
+const VERSION = '0.9.19';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -1790,7 +1796,7 @@ function doubleTap(x, y) {
   animateTo(z, ax, ay);
 }
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault()));
-document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel,#setupGuide,#rigbar,#shelf,#imageChooser') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (!e.target.closest('#bar,#panel,#setupGuide,#rigbar,#shelf,#imageChooser') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (!img || !$('#shelf').hidden || e.target.closest('input, select')) return;
   if (e.key === 'r') { recenter(); toast('今の持ち方を基準にしました'); }
@@ -4366,17 +4372,21 @@ async function rememberDepth(key,blob) {
 }
 // 写真やマスクは端末内の専用ワーカーにだけ渡す。推論が終わったらワーカーごとメモリを返す。
 const backgroundRuntime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+const backgroundCompat='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/';
 const backgroundModel='https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx';
 let backgroundJob=null;
+function setBackgroundStatus(message){
+  $('#backgroundStatus').textContent=message;$('#panelBackgroundStatus').textContent=message;
+}
 function cancelBackground(){
   backgroundRead++;
   backgroundJob?.abort();
-  $('#backgroundStatus').textContent='';
+  setBackgroundStatus('');
 }
 function syncBackgroundPlate(){
   $('#backgroundUseRow').hidden=!backgroundPlate;
   $('#backgroundUse').checked=!!backgroundPlate?.use;
-  $('#backgroundAI').disabled=!cut || !!backgroundJob;
+  $('#panelBackgroundAI').disabled=$('#backgroundAI').disabled=!cut || !!backgroundJob;
 }
 function setBackgroundPlate(d,key,use,signature=null){
   const scale=Math.min(1,2048/Math.max(d.w,d.h));
@@ -4424,21 +4434,29 @@ async function backgroundInput(){
   return {w,h,mask,signature};
 }
 async function backgroundWorker(event){
-  const {model,runtime,w,h,pixels,mask}=event.data;
+  const {model,runtime,compat,w,h,pixels,mask}=event.data;
+  let stage='実行環境の起動';
   try{
-    const ort=await import(runtime+'ort.wasm.min.mjs');
+    let ort;
+    if(compat){importScripts(runtime+'ort.wasm.min.js');ort=self.ort;}
+    else ort=await import(runtime+'ort.wasm.min.mjs');
     ort.env.wasm.wasmPaths=runtime;
     ort.env.wasm.numThreads=1;
     let cache,response;
+    stage='モデルの取得';
     try{cache=await caches.open('nozomi-ai-weights-v1');response=await cache.match(model);}catch{}
-    if(!response){
+    let bytes=response && await response.arrayBuffer();
+    if(bytes?.byteLength!==28079181){
       self.postMessage({status:'背景AIを読み込み中（モデル約28 MB）…'});
-      response=await fetch(model,{credentials:'omit'});
-      if(!response.ok)throw Error('モデルを取得できません');
-      if(cache){try{await cache.put(model,response.clone());}catch{}}
+      response=await fetch(model,{credentials:'omit',cache:'no-store'});
+      if(!response.ok)throw Error('HTTP '+response.status);
+      bytes=await response.arrayBuffer();
+      if(bytes.byteLength!==28079181)throw Error('モデルの受信が途中で終了しました');
+      if(cache){try{await cache.put(model,new Response(bytes));}catch{}}
     }
-    self.postMessage({status:'人物の後ろの背景を生成中…'});
-    const session=await ort.InferenceSession.create(await response.arrayBuffer(),{executionProviders:['wasm']});
+    stage='モデルの起動';self.postMessage({status:'背景モデルを起動中…'});
+    const session=await ort.InferenceSession.create(bytes,{executionProviders:['wasm'],enableCpuMemArena:false,enableMemPattern:false});
+    bytes=null;stage='背景の生成';self.postMessage({status:'人物の後ろの背景を生成中…'});
     const n=w*h,rgb=new Uint8Array(3*n);
     for(let i=0;i<n;i++)for(let c=0;c<3;c++)rgb[c*n+i]=pixels[i*4+c];
     const output=await session.run({image:new ort.Tensor('uint8',rgb,[1,3,h,w]),mask:new ort.Tensor('uint8',mask,[1,1,h,w])});
@@ -4446,25 +4464,28 @@ async function backgroundWorker(event){
     if(result.type!=='uint8' || result.dims.join(',')!==[1,3,h,w].join(','))throw Error('補完画像の形式が違います');
     for(let i=0;i<n;i++)if(!mask[i])for(let c=0;c<3;c++)pixels[4*i+c]=result.data[c*n+i];
     self.postMessage({pixels},[pixels.buffer]);
-  }catch(error){self.postMessage({error:String(error.message || error)});}
+  }catch(error){self.postMessage({error:stage+'：'+String(error.message || error).slice(0,180)});}
 }
-function runBackground(input,src,status){
-  const {w,h,mask}=input;
+function runBackground(input,src,status,compat=false){
+  const {w,h}=input,mask=input.mask.slice();
   const pixels=drawToCanvas(src,w,h).getContext('2d').getImageData(0,0,w,h).data;
   return new Promise((resolve,reject)=>{
     const url=URL.createObjectURL(new Blob(['self.onmessage='+backgroundWorker.toString()],{type:'text/javascript'}));
     let worker;
-    try{worker=new Worker(url,{type:'module'});}catch(e){URL.revokeObjectURL(url);throw e;}
-    const finish=()=>{worker.terminate();URL.revokeObjectURL(url);backgroundJob=null;syncBackgroundPlate();};
+    try{worker=new Worker(url,{type:compat?'classic':'module'});}catch(e){URL.revokeObjectURL(url);throw e;}
+    let timer;
+    const finish=()=>{clearTimeout(timer);worker.terminate();URL.revokeObjectURL(url);backgroundJob=null;syncBackgroundPlate();};
+    const watch=stage=>{clearTimeout(timer);timer=setTimeout(()=>{finish();reject(Error(stage+'で応答がありません'));},180000);};
+    watch('実行環境の起動');
     backgroundJob={abort(){finish();reject(new Error('中断'));}};
     syncBackgroundPlate();
     worker.onmessage=({data})=>{
-      if(data.status){status(data.status);return;}
+      if(data.status){watch(data.status);status(data.status);return;}
       finish();
       if(data.pixels)resolve(data.pixels);else reject(Error(data.error));
     };
-    worker.onerror=e=>{finish();reject(Error(e.message));};
-    try{worker.postMessage({runtime:backgroundRuntime,model:backgroundModel,w,h,mask,pixels},[mask.buffer,pixels.buffer]);}
+    worker.onerror=e=>{finish();reject(Error(e.message || '実行環境を読み込めませんでした'));};
+    try{worker.postMessage({runtime:compat?backgroundCompat:backgroundRuntime,compat,model:backgroundModel,w,h,mask,pixels},[mask.buffer,pixels.buffer]);}
     catch(e){finish();reject(e);}
   });
 }
@@ -4472,7 +4493,7 @@ async function restoreBackgroundPlate(key,src,explicit=false){
   cancelBackground();
   const read=backgroundRead;
   const current=()=>img?.src===src && imgKey===key && read===backgroundRead;
-  const status=t=>{if(current())$('#backgroundStatus').textContent=t;};
+  const status=t=>{if(current())setBackgroundStatus(t);};
   const use=explicit || backgroundPreference(key,'use')!=='off';
   try{
     if(!explicit && backgroundPreference(key,'source')!=='ai'){
@@ -4499,7 +4520,20 @@ async function restoreBackgroundPlate(key,src,explicit=false){
     }else{
       if(!explicit && (!S.autoBackground || !use || backgroundPreference(key,'paused')==='on'))return;
       status('背景AIを準備中…');toast('人物の後ろの背景を補完します。閲覧は続けられます。');
-      const pixels=await runBackground(input,src,status);
+      const tabletApple=/iPad/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+      if(tabletApple && est && !estimating){
+        const idle=est;est=null;
+        try{await idle.pipe.dispose?.();}catch{}
+        if(!current())return;
+      }
+      let pixels;
+      try{pixels=await runBackground(input,src,status,tabletApple);}
+      catch(first){
+        if(!current())return;
+        status((tabletApple?'標準':'互換')+'モードで背景補完を再試行中…');
+        try{pixels=await runBackground(input,src,status,!tabletApple);}
+        catch(second){throw Error((tabletApple?'互換：':'標準：')+first.message+(tabletApple?' ／ 標準：':' ／ 互換：')+second.message);}
+      }
       if(!current())return;
       const cv=document.createElement('canvas');cv.width=input.w;cv.height=input.h;
       cv.getContext('2d').putImageData(new ImageData(pixels,input.w,input.h),0,0);
@@ -4517,12 +4551,12 @@ async function restoreBackgroundPlate(key,src,explicit=false){
   }catch(error){
     if(current()){
       console.warn('背景のAI補完',error);
-      const msg=error.message?.startsWith('人物と周り') ? error.message : 'AI補完できませんでした。通信や空きメモリを確認し、「AIで背景を補完」で再試行できます。';
+      const msg=error.message?.startsWith('人物と周り') ? error.message : 'AI補完に失敗しました。'+error.message;
       status(msg);toast(msg,4500);
     }
   }
 }
-$('#backgroundAI').onclick=()=>{
+$('#panelBackgroundAI').onclick=$('#backgroundAI').onclick=()=>{
   if(!cut || !img)return;
   if(cutChanged){buildLayers();cutChanged=false;}
   if(!layer){toast('人物の範囲を先に切り抜いてください。');return;}
@@ -4544,7 +4578,7 @@ $('#backgroundFile').onchange=async e=>{
     try{
       await writeBackground('background:'+key,file);
       saveBackgroundPreference(key,'source','file');
-      if(read===backgroundRead)$('#backgroundStatus').textContent='読み込んだ補完画像を保存しました';
+      if(read===backgroundRead)setBackgroundStatus('読み込んだ補完画像を保存しました');
     }catch{if(read===backgroundRead)toast('補完画像を端末に保存できませんでした。');}
   }catch{toast('背景補完画像を読み込めませんでした。');}
 };
@@ -4632,8 +4666,8 @@ function showUI() {
   uiTimer = setTimeout(() => { if (img && !$('#panel').classList.contains('open')) document.body.classList.add('ui-hidden'); }, 4000);
 }
 function toggleUI() { if (document.body.classList.contains('ui-hidden')) showUI(); else { clearTimeout(uiTimer); document.body.classList.add('ui-hidden'); } }
-function openPanel() { $('#panel').classList.add('open'); clearTimeout(uiTimer); document.body.classList.remove('ui-hidden'); }
-function closePanel() { $('#panel').classList.remove('open'); showUI(); }
+function openPanel() { syncBackgroundPlate();$('#panel').classList.add('open'); $('#btnSettings').setAttribute('aria-expanded','true');clearTimeout(uiTimer); document.body.classList.remove('ui-hidden'); }
+function closePanel() { $('#panel').classList.remove('open'); $('#btnSettings').setAttribute('aria-expanded','false');showUI(); }
 function enterViewer() { $('#start').hidden = true; $('#bar').hidden = false; showUI(); }
 let toastTimer = 0;
 function toast(t, ms = 2400) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), ms); }
