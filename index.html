@@ -121,21 +121,21 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.17</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.18</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
     <button class="btn primary" id="btnSampleChar">人物サンプル</button>
     <button class="btn" id="shelfStart">作品棚</button>
     <button class="btn primary" id="btnSample">風景サンプル</button>
-    <label class="btn primary">画像を開く<input type="file" id="fileStart" accept="image/*" multiple class="vh"></label>
+    <button class="btn primary" id="fileStart">画像を開く</button>
   </div>
   <p class="hint" id="startHint">iPadでは最初に、傾きセンサーの使用許可を求めます。<br>画像と深度マップ（白が手前）を2枚同時に選ぶと、両方を読み込みます。<br>PCの共有フォルダの画像は、iPadの「ファイル」アプリでサーバに接続しておくと「画像を開く」から選べます。</p>
 </div>
 
 <div id="bar" hidden>
   <button class="btn" id="shelfOpen">作品棚</button>
-  <label class="btn">開く<input type="file" id="fileOpen" accept="image/*" multiple class="vh"></label>
+  <button class="btn" id="fileOpen">開く</button>
   <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
   <button class="btn" id="btnEstimate">深度を推定</button>
   <button class="btn" id="btnView">深度表示</button>
@@ -147,6 +147,16 @@
 </div>
 
 <div id="notice"></div>
+<dialog id="imageChooser" style="max-height:78dvh;max-width:90vw;overflow:auto;touch-action:pan-y;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:12px">
+  <h3 id="folderTitle">画像を開く</h3>
+  <button class="btn" id="pickFolder">フォルダを選ぶ</button>
+  <button class="btn" id="pickImages">ファイルを選ぶ</button>
+  <button class="btn" id="closeChooser">閉じる</button>
+  <p id="folderHint">フォルダを一度選ぶと、次の「開く」でその画像一覧に戻れます。</p>
+  <div id="folderImages"></div>
+<input type="file" id="folderInput" webkitdirectory multiple hidden>
+<input type="file" id="imagesInput" accept="image/*" multiple hidden>
+</dialog>
 <section id="shelf" aria-label="作品棚" hidden>
   <header><h2>作品棚</h2><button class="btn" id="shelfArchive">退避済み</button><button class="btn" id="shelfSelect">複数選択</button><button class="btn" id="shelfClose">閉じる</button></header>
   <div id="shelfActions" hidden><span id="shelfCount"></span><button class="btn" id="shelfAI">AI背景だけ削除</button><button class="btn" id="shelfAll">作品全体を削除</button></div>
@@ -348,7 +358,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.17';
+const VERSION = '0.9.18';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -1780,7 +1790,7 @@ function doubleTap(x, y) {
   animateTo(z, ax, ay);
 }
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault()));
-document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel,#setupGuide,#rigbar,#shelf') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel,#setupGuide,#rigbar,#shelf,#imageChooser') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (!img || !$('#shelf').hidden || e.target.closest('input, select')) return;
   if (e.key === 'r') { recenter(); toast('今の持ち方を基準にしました'); }
@@ -4746,7 +4756,52 @@ document.querySelectorAll('[data-step]').forEach(b => b.addEventListener('click'
     applyAutoCut(+input.value,true);
   } else input.dispatchEvent(new Event('input'));
 }));
-for (const id of ['#fileStart', '#fileOpen']) $(id).addEventListener('change', (e) => { openFiles(e.target.files); e.target.value = ''; });
+const chooser=$('#imageChooser'),folderInput=$('#folderInput'),imagesInput=$('#imagesInput');
+let lastFolderFile='';
+function openImageChooser(){
+  if(typeof window.showOpenFilePicker==='function'){
+    pickImageFiles();return;
+  }
+  if(!('webkitdirectory' in folderInput)){imagesInput.click();return;}
+  chooser.showModal();
+  const previous=document.getElementById(lastFolderFile);
+  if(lastFolderFile && previous)previous.scrollIntoView({block:'nearest'});
+}
+async function pickImageFiles(){
+  if(typeof window.showOpenFilePicker!=='function'){imagesInput.click();return;}
+  try{
+    const handles=await window.showOpenFilePicker({id:'nozomi-images',multiple:true,types:[{description:'画像',accept:{'image/*':['.png','.jpg','.jpeg','.webp','.avif','.gif','.heic','.heif','.bmp','.tif','.tiff']}}]});
+    await openFiles(await Promise.all(handles.slice(0,2).map(handle=>handle.getFile())));
+  }catch(e){if(e.name!=='AbortError'){chooser.showModal();$('#folderHint').textContent='「ファイルを選ぶ」から画像を開いてください。';}}
+}
+$('#fileOpen').onclick=$('#fileStart').onclick=openImageChooser;
+$('#pickImages').onclick=()=>imagesInput.click();
+$('#pickFolder').onclick=()=>folderInput.click();
+$('#closeChooser').onclick=()=>chooser.close();
+imagesInput.onchange=async()=>{
+  const files=[...imagesInput.files];imagesInput.value='';
+  if(files.length && await openFiles(files)){
+    $('#folderTitle').textContent='画像を開く';$('#folderImages').replaceChildren();lastFolderFile='';
+    $('#folderHint').textContent='フォルダを一度選ぶと、次の「開く」でその画像一覧に戻れます。';
+    if(chooser.open)chooser.close();
+  }
+};
+folderInput.onchange=()=>{
+  if(!folderInput.files.length)return;
+  const files=[...folderInput.files],name=files[0].webkitRelativePath.split('/')[0];
+  folderInput.value='';
+  const list=$('#folderImages');list.replaceChildren();lastFolderFile='';
+  const images=files.filter(f=>f.type.startsWith('image/') || /\.(png|jpe?g|heic|heif|webp|gif|avif|bmp|tiff?)$/i.test(f.name));
+  images.sort((a,b)=>a.webkitRelativePath.localeCompare(b.webkitRelativePath,'ja',{numeric:true}));
+  $('#folderTitle').textContent=name || '選んだフォルダ';
+  $('#folderHint').textContent=images.length?images.length+'枚 · 開く画像を選んでください。':'画像が見つかりません。別のフォルダを選んでください。';
+  images.forEach((file,i)=>{
+    const row=document.createElement('div'),button=document.createElement('button');
+    button.className='btn';button.id='folderImage'+i;button.textContent=file.webkitRelativePath.split('/').slice(1).join('/') || file.name;
+    button.onclick=async()=>{chooser.close();if(await openFiles([file]))lastFolderFile=button.id;else chooser.showModal();};
+    row.append(button);list.append(row);
+  });
+};
 $('#fileDepth').addEventListener('change', (e) => { openDepthFile(e.target.files[0]); e.target.value = ''; });
 $('#btnEstimate').addEventListener('click', estimateDepth);
 $('#btnView').addEventListener('click', () => { mode ^= 1; dirty = true; updateUI(); });
