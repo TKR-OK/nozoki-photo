@@ -105,17 +105,28 @@
   #busy.show { display: flex; }
   #busy .spin { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(255,255,255,.25); border-top-color: #fff; animation: sp 0.9s linear infinite; }
   @keyframes sp { to { transform: rotate(360deg); } }
+  #shelf { touch-action:pan-y;position:fixed;inset:0;z-index:25;background:#131922;color:#eef2f5;overflow:auto;padding:max(16px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom)); }
+  #shelf header,#shelfActions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  #shelf h2 {margin:0 auto 0 0}
+  #shelfGrid {display:grid;grid-template-columns:repeat(auto-fill,minmax(142px,1fr));gap:12px}
+  .workCard {min-width:0;background:#222c39;padding:8px;border-radius:10px}
+  .workCard button {max-width:100%;overflow-wrap:anywhere}
+  .workCover {width:100%;border:0;color:inherit;background:transparent;text-align:left;cursor:pointer;font:inherit}
+  .workCover img {width:100%;height:116px;object-fit:contain;display:block;background:#10161c;margin-bottom:6px}
+  .workCover[aria-pressed=true] {outline:3px solid #72dccc}
+  #shelfReview {background:#24313e;padding:12px;margin-bottom:12px;white-space:pre-line}
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.16</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.17</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
     <button class="btn primary" id="btnSampleChar">人物サンプル</button>
+    <button class="btn" id="shelfStart">作品棚</button>
     <button class="btn primary" id="btnSample">風景サンプル</button>
     <label class="btn primary">画像を開く<input type="file" id="fileStart" accept="image/*" multiple class="vh"></label>
   </div>
@@ -123,6 +134,7 @@
 </div>
 
 <div id="bar" hidden>
+  <button class="btn" id="shelfOpen">作品棚</button>
   <label class="btn">開く<input type="file" id="fileOpen" accept="image/*" multiple class="vh"></label>
   <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
   <button class="btn" id="btnEstimate">深度を推定</button>
@@ -135,6 +147,13 @@
 </div>
 
 <div id="notice"></div>
+<section id="shelf" aria-label="作品棚" hidden>
+  <header><h2>作品棚</h2><button class="btn" id="shelfArchive">退避済み</button><button class="btn" id="shelfSelect">複数選択</button><button class="btn" id="shelfClose">閉じる</button></header>
+  <div id="shelfActions" hidden><span id="shelfCount"></span><button class="btn" id="shelfAI">AI背景だけ削除</button><button class="btn" id="shelfAll">作品全体を削除</button></div>
+  <div id="shelfReview" hidden><p id="shelfDetails"></p><button class="btn" id="shelfDelete">削除する</button> <button class="btn" id="shelfKeep">残す</button> <button class="btn" id="shelfBackup">この端末内に退避</button></div>
+  <p id="shelfMessage" role="status"></p><div id="shelfGrid"></div>
+  <input type="file" id="shelfRelink" accept="image/*" hidden>
+</section>
 <aside id="setupGuide" hidden aria-label="画像の初期設定">
   <div class="lab"><b id="setupTitle"></b><button class="btn" id="btnSetupClose">後で</button></div>
   <p class="note" id="setupStatus" role="status"></p>
@@ -329,7 +348,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.16';
+const VERSION = '0.9.17';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -927,7 +946,7 @@ function looksGray(src) {
   let bad = 0; for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[i + 1]) > 6 || Math.abs(d[i + 1] - d[i + 2]) > 6) bad++;
   return bad < 48 * 48 * 0.01;
 }
-async function openFiles(list) {
+async function openFiles(list, options={}) {
   const files = [...list].slice(0, 2);
   if (!files.length) return;
   busy('読み込み中…');
@@ -939,17 +958,22 @@ async function openFiles(list) {
       const [a, b] = dec, sa = score(a), sb = score(b);
       if (Math.max(sa, sb) > 0) { if (sa > sb) { dep = a; color = b; } else { dep = b; color = a; } }
     }
+    const original=files[dec.indexOf(color)], legacy=imageKey(color.src,color.w,color.h);
+    const key=options.savedKey || await shelfImageKey(original,legacy);
+    if(options.match && key!==options.match)throw Error('記録と画像が一致しません。同じ元画像を選んでください。');
+    if(!options.savedKey)await registerWork(key,original,color).catch(()=>toast('作品棚に保存できません。端末の空き容量を確認してください。',5000));
     setColor(color.src, color.w, color.h, color.name);
     if (dep) setDepth(dep.src, dep.w, dep.h, `ファイル: ${dep.name}`); else clearDepth();
     stats.est = null;
-    const key = imageKey(color.src, color.w, color.h);
     const motionLoaded = loadMotion(key);
     resetView(); enterViewer();
     beginImageSetup(key,color.src);
     if (dep) rememberDepth(key,files[dec.indexOf(dep)]);
     await motionLoaded;
     if (setup.src === color.src) renderSetup();
-  } catch (e) { console.error(e); toast(e.message || String(e), 4000); }
+    if(options.fromShelf){closeSetup();if(options.edit)openRigEdit();}
+    return true;
+  } catch (e) { console.error(e); toast(e.message || String(e), 4000); if(options.fromShelf)$('#shelfMessage').textContent=e.message || String(e); }
   finally { unbusy(); }
 }
 async function openDepthFile(file) {
@@ -1038,14 +1062,14 @@ function makeSample() {
   label('葉 1.00', W * 0.13, H * 0.97);
   return { colC, depC };
 }
-function loadSample() {
+function loadSample(edit=false) {
   busy('サンプルを作成中…');
   setTimeout(() => {
     try {
       const { colC, depC } = makeSample();
       setColor(colC, colC.width, colC.height, 'sample.png');
       setDepth(depC, depC.width, depC.height, 'サンプル（正確な深度）');
-      loadMotion('sample-landscape');
+      loadMotion('sample-landscape').then(()=>{if(edit===true)openRigEdit();});
       stats.est = null; resetView(); enterViewer();
     } catch (e) { console.error(e); toast(String(e), 4000); }
     finally { unbusy(); }
@@ -1239,7 +1263,7 @@ function makeCharMask() {
   }
   return m;
 }
-function loadCharSample() {
+function loadCharSample(edit=false) {
   busy('サンプルを作成中…');
   setTimeout(() => {
     try {
@@ -1247,7 +1271,7 @@ function loadCharSample() {
       setColor(colC, colC.width, colC.height, 'sample-char.png');
       setDepth(depC, depC.width, depC.height, '人物サンプル（正確な深度）');
       const j = {}; for (const n of JN) j[n] = [CHAR_RIG[n][0] / colC.width, CHAR_RIG[n][1] / colC.height];
-      loadMotion('sample-char', { v: 1, j, parts: { head: true, body: true, arms: true, legs: true }, src: 'サンプル' }, makeCharMask, () => autoCut(0.57)?.m);
+      loadMotion('sample-char', { v: 1, j, parts: { head: true, body: true, arms: true, legs: true }, src: 'サンプル' }, makeCharMask, () => autoCut(0.57)?.m).then(()=>{if(edit===true)openRigEdit();});
       stats.est = null; resetView(); enterViewer();
     } catch (e) { console.error(e); toast(String(e), 4000); }
     finally { unbusy(); }
@@ -1756,9 +1780,9 @@ function doubleTap(x, y) {
   animateTo(z, ax, ay);
 }
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault()));
-document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel,#setupGuide,#rigbar') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (!e.target.closest('#panel,#setupGuide,#rigbar,#shelf') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
-  if (!img || e.target.closest('input, select')) return;
+  if (!img || !$('#shelf').hidden || e.target.closest('input, select')) return;
   if (e.key === 'r') { recenter(); toast('今の持ち方を基準にしました'); }
   if (e.key === 'd') { mode ^= 1; dirty = true; updateUI(); }
   if (e.key === '0') animateTo(1, 0.5, 0.5);
@@ -2072,6 +2096,8 @@ async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
   if (cut) buildLayers();
   if (mask || cut) { resetPhys(); buildWeights(); }
   motionReady=motionSrc; updateUI();
+  if(key.startsWith('sample-'))await registerWork(key,null,{src:motionSrc,w:img.srcW,h:img.srcH,name:key==='sample-char'?'人物サンプル':'風景サンプル'}).catch(()=>{});
+  if(img?.src!==motionSrc)return;
   restoreBackgroundPlate(key,motionSrc);
 }
 // 塗る先：「揺れる範囲」か「切り抜き」
@@ -3337,7 +3363,7 @@ function loadPhotoEyes(key) {
   if (photoEyeScene?.mouthTex) gl.deleteTexture(photoEyeScene.mouthTex);
   if (photoEyeScene?.headTex) gl.deleteTexture(photoEyeScene.headTex);
   photoEyeScene = null; editEye = editEyePoint = 0; placingEyePoint = false;
-  if (key === 'sample-char' || key === 'sample-landscape') { if (editMode === 'eyes' || editMode === 'mouth') editMode = 'bone'; return; }
+  if (!key || key === 'sample-char' || key === 'sample-landscape') { if (editMode === 'eyes' || editMode === 'mouth') editMode = 'bone'; return; }
   const scene = photoEyeScene = { key, src:img.src, w:img.srcW, h:img.srcH, aspect:img.srcW/img.srcH,
     maps:[null,null], handles:[eyeHandles(null),eyeHandles(null)], texture:null, basis:[EMPTY_EYE,EMPTY_EYE],
     blinkWait:1.5, blinkTime:-1, blink:0, mouthOpen:0, mouthTime:0, mouthAt:3.4, mouthMap:null, mouthHandles:eyeHandles(null), mouthTex:null,
@@ -4294,6 +4320,7 @@ function endRigEdit(apply = true) {
   const p = editPrev || { zoom: 1, ax: 0.5, ay: 0.5 }; editPrev = null;
   if (apply) {
     saveRig(); saveMask(); saveCut();
+    workDB(store=>{const id='work:'+imgKey,req=store.get(id);req.onsuccess=()=>{if(req.result)store.put({...req.result,time:Date.now()},id);};},true).catch(()=>{});
     if (cutChanged) { buildLayers(); cutChanged=false; restoreBackgroundPlate(imgKey,img.src); }
     if (!S.rigOn && (rig || mask)) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
     resetPhys(); buildWeights();
@@ -4460,7 +4487,7 @@ async function restoreBackgroundPlate(key,src,explicit=false){
       if(!current())return;
       setBackgroundPlate(d,key,use,input.signature);status('保存済みのAI背景');
     }else{
-      if(!explicit && (!S.autoBackground || !use))return;
+      if(!explicit && (!S.autoBackground || !use || backgroundPreference(key,'paused')==='on'))return;
       status('背景AIを準備中…');toast('人物の後ろの背景を補完します。閲覧は続けられます。');
       const pixels=await runBackground(input,src,status);
       if(!current())return;
@@ -4476,7 +4503,7 @@ async function restoreBackgroundPlate(key,src,explicit=false){
         if(current()){status('AI背景を保存しました');toast('この写真の背景を補完し、端末に保存しました。');}
       }catch{if(current()){status('表示中・端末に保存できませんでした');toast('背景を表示しました。保存用の空き容量を確認してください。');}}
     }
-    if(current() && explicit){saveBackgroundPreference(key,'source','ai');saveBackgroundPreference(key,'use','on');}
+    if(current() && explicit){saveBackgroundPreference(key,'source','ai');saveBackgroundPreference(key,'use','on');saveBackgroundPreference(key,'paused','off');}
   }catch(error){
     if(current()){
       console.warn('背景のAI補完',error);
@@ -4736,6 +4763,208 @@ $('#btnResetSettings').addEventListener('click', () => {
   toast('設定を初期値に戻しました');
 });
 $('#bar').addEventListener('pointerdown', showUI);
+
+// 作品棚。元画像とサムネイルは既存の端末内データベースにだけ保存する。
+const workLocal=[RKEY,MKEY,CKEY,EYE_KEY,'nozoki.setup.','nozoki.bg.source.','nozoki.bg.use.','nozoki.bg.paused.'];
+const workSlots=['','background:','background-ai:','original:','work:'];
+const workLabels=['深度','読み込んだ背景','AI背景','元画像の端末内コピー','サムネイル'];
+const workPattern=/^(?:\d+x\d+:[a-f0-9]+(?:-[a-f0-9]{64})?|sample-(?:char|landscape))$/;
+const shelf={items:[],urls:[],selected:new Set(),selecting:false,archived:false,review:null,link:null,serial:0};
+async function workDB(action,write=false){
+  const db=await depthStore();if(!db)throw Error('端末の保存領域を開けません。');
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('depth',write?'readwrite':'readonly');
+    const result=action(tx.objectStore('depth'));
+    tx.oncomplete=()=>resolve(result?.result);tx.onerror=tx.onabort=()=>reject(tx.error);
+  });
+}
+async function shelfImageKey(file,legacy){
+  const digest=await fileDigest(file);
+  const unique=legacy+'-'+digest;
+  if(await readBackground('work:'+unique))return unique;
+  const meta=await readBackground('work:'+legacy);
+  if(meta?.digest)return digest===meta.digest ? legacy : unique;
+  if(shelfLocalKeys(legacy).length)return legacy;
+  for(const prefix of ['','background:','background-ai:'])if(await readBackground(prefix+legacy))return legacy;
+  return unique;
+}
+const workDigests=new WeakMap();
+async function fileDigest(file){
+  if(workDigests.has(file))return workDigests.get(file);
+  const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+  const digest=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+  workDigests.set(file,digest);return digest;
+}
+async function registerWork(key,file,image){
+  const existing=await readBackground('work:'+key);
+  if(existing)return;
+  const scale=Math.min(1,240/Math.max(image.w,image.h));
+  const canvas=drawToCanvas(image.src,Math.max(1,Math.round(image.w*scale)),Math.max(1,Math.round(image.h*scale)));
+  const thumb=await new Promise(r=>canvas.toBlob(r,'image/jpeg',.8));
+  if(!thumb)throw Error('サムネイルを保存できません。');
+  const meta={name:image.name,thumb,time:Date.now(),digest:file ? await fileDigest(file) : ''};
+  await workDB(store=>{if(file)store.put(file,'original:'+key);store.put(meta,'work:'+key);},true);
+}
+function shelfLocalKeys(key){
+  const keys=workLocal.map(p=>p+key);
+  if(key==='sample-char')keys.push('nozoki.sampleHead');
+  return keys.filter(k=>localStorage.getItem(k)!==null);
+}
+function workName(key,meta){
+  return meta?.name || (key==='sample-char'?'人物サンプル':key==='sample-landscape'?'風景サンプル':'以前の作品 '+key.split(':')[0]+' · '+key.slice(-5));
+}
+function shelfButton(name,fn){
+  const b=document.createElement('button');b.className='btn';b.textContent=name;b.onclick=()=>shelfTask(fn);return b;
+}
+async function shelfTask(fn){
+  try{await fn();}catch(e){$('#shelfMessage').textContent='操作を完了できませんでした。'+(e.message || e);}
+}
+function releaseCovers(){for(const url of shelf.urls)URL.revokeObjectURL(url);shelf.urls=[];}
+function closeShelf(){shelf.serial++;releaseCovers();$('#shelf').hidden=true;}
+function selectWork(key,button){
+  if(shelf.selected.has(key))shelf.selected.delete(key);else shelf.selected.add(key);
+  button.setAttribute('aria-pressed',String(shelf.selected.has(key)));updateShelfSelection();
+}
+function updateShelfSelection(){
+  const n=shelf.selected.size;$('#shelfCount').textContent=n+'件を選択';
+  $('#shelfActions').hidden=!shelf.selecting;$('#shelfAll').disabled=$('#shelfAI').disabled=!n;
+  $('#shelfAI').hidden=shelf.archived;$('#shelfSelect').textContent=shelf.selecting?'選択を終了':'複数選択';
+}
+async function playWork(item,edit=false){
+  if(item.key.startsWith('sample-')){
+    closeShelf();if(item.key==='sample-char')loadCharSample(edit);else loadSample(edit);return;
+  }
+  if(!item.meta){shelf.link={key:item.key,edit};$('#shelfRelink').click();return;}
+  const file=await workDB(store=>store.get('original:'+item.key));
+  if(!file){shelf.link={key:item.key,edit};$('#shelfRelink').click();return;}
+  if(await openFiles([new File([file],item.name,{type:file.type})],{savedKey:item.key,fromShelf:true,edit}))closeShelf();
+}
+async function showShelf(){
+  const serial=++shelf.serial;
+  $('#shelf').hidden=false;$('#shelfReview').hidden=true;shelf.review=null;
+  shelf.selected.clear();updateShelfSelection();releaseCovers();$('#shelfGrid').replaceChildren();
+  $('#shelfMessage').textContent='読み込み中…';
+  const keys=await workDB(store=>store.getAllKeys()), ids=new Set();
+  if(shelf.archived){for(const k of keys)if(String(k).startsWith('reserve:'))ids.add(k);}
+  else{
+    for(const k of keys){const id=String(k).replace(/^(?:work|original|background-ai|background):/,'');if(workPattern.test(id))ids.add(id);}
+    for(const k of Object.keys(localStorage)){
+      const p=workLocal.find(p=>k.startsWith(p));if(p && workPattern.test(k.slice(p.length)))ids.add(k.slice(p.length));
+      if(k==='nozoki.sampleHead')ids.add('sample-char');
+    }
+  }
+  const list=await Promise.all([...ids].map(async id=>{
+    const meta=await readBackground(shelf.archived?id:'work:'+id);
+    return {id,key:meta?.key || id,name:workName(meta?.key || id,meta),meta};
+  }));
+  if(serial!==shelf.serial)return;
+  shelf.items=list.sort((a,b)=>(b.meta?.time||0)-(a.meta?.time||0));
+  $('#shelfMessage').textContent=list.length?'':(shelf.archived?'退避した作品はありません。':'画像を開くと、このiPadの作品棚に登録されます。');
+  for(const item of shelf.items){
+    const card=document.createElement('article');card.className='workCard';
+    const cover=shelfButton('',()=>shelf.selecting?selectWork(item.id,cover):shelf.archived?restoreReserve(item):playWork(item));
+    cover.className='workCover';if(shelf.selecting)cover.setAttribute('aria-pressed','false');
+    const thumb=item.meta?.thumb || (shelf.archived && item.meta?.entries.find(([id])=>id==='work:'+item.key)?.[1]?.thumb);
+    if(thumb){const im=document.createElement('img');im.alt='';im.loading='lazy';im.draggable=false;im.src=URL.createObjectURL(thumb);shelf.urls.push(im.src);cover.append(im);}
+    cover.append(document.createTextNode(item.name));card.append(cover);
+    if(!shelf.archived){
+      const tags=[];
+      if(keys.includes(item.key))tags.push('深度');
+      if(localStorage.getItem(RKEY+item.key)?.startsWith('{'))tags.push('骨格');
+      const cutSaved=localStorage.getItem(CKEY+item.key);
+      if(cutSaved && cutSaved!=='none')tags.push('切り抜き');
+      if(keys.includes('background-ai:'+item.key))tags.push('AI背景');
+      if(tags.length){const note=document.createElement('small');note.style.display='block';note.textContent=tags.join(' · ');card.append(note);}
+    }
+    if(!shelf.selecting)card.append(shelf.archived?shelfButton('戻す',()=>restoreReserve(item)):shelfButton('編集',()=>playWork(item,true)));
+    if(!item.meta && !item.key.startsWith('sample-'))card.append(document.createTextNode(' 元画像を選んで復元'));
+    $('#shelfGrid').append(card);
+  }
+}
+function workSize(v){return v instanceof Blob?v.size:(v?.blob?.size || v?.thumb?.size || 0);}
+async function inspectWork(item,aiOnly){
+  const local={},entries=[],labels=[];
+  for(const slot of aiOnly?['background-ai:']:workSlots){
+    const id=slot+item.key,value=await workDB(store=>store.get(id));
+    if(value!=null){entries.push([id,value]);labels.push(workLabels[workSlots.indexOf(slot)]);}
+  }
+  if(!aiOnly)for(const k of shelfLocalKeys(item.key))local[k]=localStorage.getItem(k);
+  if(Object.keys(local).length)labels.push('作品の編集設定');
+  const bytes=entries.reduce((s,[,v])=>s+workSize(v),0)+Object.entries(local).reduce((s,[k,v])=>s+2*(k.length+v.length),0);
+  return {key:item.key,name:item.name,entries,local,labels,bytes,aiOnly,time:Date.now()};
+}
+async function reviewShelf(aiOnly){
+  const chosen=shelf.items.filter(x=>shelf.selected.has(x.id));
+  const records=shelf.archived?chosen.map(x=>({...x.meta,reserveID:x.id})):await Promise.all(chosen.map(x=>inspectWork(x,aiOnly)));
+  const affected=records.filter(r=>r.entries.length || Object.keys(r.local).length);
+  if(!affected.length){$('#shelfMessage').textContent='選んだ作品に保存済みのAI背景はありません。';return;}
+  shelf.review=affected;
+  const size=n=>n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB';
+  $('#shelfDetails').textContent=(shelf.archived?'退避データ':aiOnly?'AI背景だけ':'作品全体')+' · '+affected.length+'件 · 約'+size(affected.reduce((s,r)=>s+r.bytes,0))+'\n'+affected.map(r=>r.name+'（'+r.labels.join('・')+'、約'+size(r.bytes)+'）').join('\n')+'\n対象はこのブラウザ内の保存分です。写真ライブラリ・共有PCの元ファイル、共通設定・AIモデルは残ります。'+(aiOnly?' 骨格や切り抜きは残ります。':'');
+  $('#shelfBackup').hidden=shelf.archived;$('#shelfReview').hidden=false;$('#shelfActions').hidden=true;$('#shelfGrid').inert=true;
+}
+function leaveReview(){shelf.review=null;$('#shelfReview').hidden=true;$('#shelfGrid').inert=false;updateShelfSelection();}
+async function applyShelf(archive){
+  const rows=shelf.review;if(!rows)return;
+  $('#shelf').inert=true;
+  try{
+    if(rows.some(r=>r.key===imgKey))cancelBackground();
+    await workDB(store=>{
+      for(const r of rows){
+        if(r.reserveID){store.delete(r.reserveID);continue;}
+        if(archive)store.add(r,'reserve:'+crypto.randomUUID());
+        for(const [id] of r.entries)store.delete(id);
+      }
+    },true);
+    let removedCurrent=false;
+    for(const r of rows){
+      if(r.reserveID)continue;
+      if(r.aiOnly){
+        saveBackgroundPreference(r.key,'paused','on');
+        if(imgKey===r.key && backgroundPlate?.signature){gl.deleteTexture(backgroundPlate.tex);backgroundPlate=null;syncBackgroundPlate();dirty=true;}
+      }else{
+        for(const k of Object.keys(r.local))localStorage.removeItem(k);
+        if(imgKey===r.key)removedCurrent=true;
+      }
+    }
+    if(removedCurrent){
+      clearTimeout(maskTimer);clearTimeout(cutTimer);maskTimer=cutTimer=0;
+      loadPhotoEyes(null);dropCut();
+      if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
+      if(depth)gl.deleteTexture(depth.tex);
+      gl.deleteTexture(img.tex);
+      img=null;depth=null;imgKey='';motionReady=null;backgroundPlate=null;
+      mask=rig=rigW=anim=null;maskUndo=[];setup.src=null;closeSetup();resetPhys();
+      $('#start').hidden=false;$('#bar').hidden=true;updateUI();
+    }
+    leaveReview();await showShelf();
+  }finally{$('#shelf').inert=false;}
+}
+async function restoreReserve(item){
+  const r=item.meta;
+  for(const [id] of r.entries)if(await readBackground(id)!=null)throw Error('同じ作品データが作品棚にあります。先に整理してください。');
+  for(const [k,v] of Object.entries(r.local))if(localStorage.getItem(k)!==null && localStorage.getItem(k)!==v)throw Error('作品棚の編集設定と重なるため復元を中止しました。');
+  for(const [k,v] of Object.entries(r.local))localStorage.setItem(k,v);
+  await workDB(store=>{for(const [id,v] of r.entries)store.add(v,id);store.delete(item.id);},true);
+  if(r.aiOnly){
+    saveBackgroundPreference(r.key,'paused','off');
+    if(imgKey===r.key && img)restoreBackgroundPlate(r.key,img.src);
+  }
+  await showShelf();$('#shelfMessage').textContent='作品棚に戻しました。';
+}
+$('#shelfStart').onclick=$('#shelfOpen').onclick=()=>shelfTask(()=>{shelf.archived=false;shelf.selecting=false;$('#shelfArchive').textContent='退避済み';leaveReview();return showShelf();});
+$('#shelfClose').onclick=closeShelf;
+$('#shelfArchive').onclick=()=>shelfTask(()=>{leaveReview();shelf.archived=!shelf.archived;shelf.selecting=false;$('#shelfArchive').textContent=shelf.archived?'作品一覧':'退避済み';return showShelf();});
+$('#shelfSelect').onclick=()=>shelfTask(()=>{leaveReview();shelf.selecting=!shelf.selecting;return showShelf();});
+$('#shelfAll').onclick=()=>shelfTask(()=>reviewShelf(false));
+$('#shelfAI').onclick=()=>shelfTask(()=>reviewShelf(true));
+$('#shelfKeep').onclick=leaveReview;
+$('#shelfDelete').onclick=()=>shelfTask(()=>applyShelf(false));
+$('#shelfBackup').onclick=()=>shelfTask(()=>applyShelf(true));
+$('#shelfRelink').onchange=async e=>{
+  const file=e.target.files[0],link=shelf.link;e.target.value='';
+  if(file && link && await openFiles([file],{match:link.key,fromShelf:true,edit:link.edit}))closeShelf();
+};
 
 bindSettings();
 resize();
