@@ -33,6 +33,8 @@
   #bar {right:calc(72px + env(safe-area-inset-right));touch-action:pan-x}
   #btnSettings {position:fixed;right:max(8px,env(safe-area-inset-right));top:max(10px,env(safe-area-inset-top));z-index:7}
   #bar[hidden] + #btnSettings {display:none}
+  #armDepthControls {position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));z-index:6}
+  body.rig-edit #armDepthControls, body.setup-open #armDepthControls {display:none}
   #panelBackgroundStatus {display:block;overflow-wrap:anywhere}
   body.ui-hidden #bar, body.ui-hidden #notice { opacity: 0; transform: translateY(-8px); pointer-events: none; }
   body.ui-hidden #notice { transform: translate(-50%, 8px); }
@@ -125,7 +127,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.21</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.22</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -149,6 +151,7 @@
   <button class="btn" id="btnRecenter">基準リセット</button>
 </div>
 <button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">設定</button>
+<div id="armDepthControls" class="seg" aria-label="手を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">胸の前</button><button class="btn" id="armBack" aria-pressed="false">背中側</button></div>
 
 <div id="notice"></div>
 <dialog id="imageChooser" style="max-height:78dvh;max-width:90vw;overflow:auto;touch-action:pan-y;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:12px">
@@ -330,6 +333,15 @@
   <div class="field"><div class="lab"><label for="boneFollow">他の骨の追従（画像別）</label><output id="boneFollowOut"></output></div><input type="range" id="boneFollow" min="0" max="100" step="1"></div>
   <div class="field"><div class="lab"><label for="releaseSway">離した後の揺れ</label><output></output></div>
     <input id="releaseSway" type="range" data-k="releaseSway" min="0" max="100" step="1" data-fmt="%"></div>
+  <h3>腕と胴体の3D（画像別）</h3>
+  <label class="chk"><input type="checkbox" id="armMeshEnabled">腕を胸の前・背中側へ動かす</label>
+  <div id="armMeshSettings" hidden>
+    <label class="grp">調整する腕 <select id="armMeshSide"><option value="A">画面左</option><option value="B">画面右</option></select></label>
+    <div class="field"><div class="lab"><label for="armLength">腕の長さ</label><output></output></div><input id="armLength" type="range" min="70" max="135" step="1"></div>
+    <div class="field"><div class="lab"><label for="armWidth">腕の太さ</label><output></output></div><input id="armWidth" type="range" min="65" max="140" step="1"></div>
+    <div class="field"><div class="lab"><label for="armDepth">前後に動かす深さ</label><output></output></div><input id="armDepth" type="range" min="35" max="135" step="1"></div>
+  </div>
+  <p class="note" id="armMeshHint">切り抜きと肩・ひじ・手首の骨格が必要です。</p>
   <div class="field"><div class="lab"><label for="breathRate">息づかいの頻度</label><output></output></div><input id="breathRate" type="range" data-k="breathRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="breathGain">息づかいの大きさ</label><output></output></div><input id="breathGain" type="range" data-k="breathGain" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
@@ -369,7 +381,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.21';
+const VERSION = '0.9.22';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -803,6 +815,9 @@ layout(location=1) in vec4 aBones;
 layout(location=2) in vec4 aWeights;
 uniform highp sampler2D uBaseWarp;
 uniform vec3 uX[10],uY[10];
+uniform bool uArmMesh;
+uniform float uMeshAspect;
+uniform vec4 uMeshAxis[10],uMeshDepth[10];
 uniform int uPinCount;
 uniform float uPinAspect;
 uniform vec4 uPins[12];
@@ -811,10 +826,18 @@ out vec2 vSource;
 void main() {
   vec2 base=aPos;
   for(int i=0;i<3;i++) base=aPos-textureLod(uBaseWarp,base,0.0).rg;
-  vec3 q=vec3(base,1.0); vec2 dest=vec2(0.0);
+  vec3 q=vec3(base,1.0); vec2 dest=vec2(0.0); float z=0.0;
   for(int i=0;i<4;i++) {
     int b=int(aBones[i]);
     dest+=aWeights[i]*vec2(dot(uX[b],q),dot(uY[b],q));
+    if(uArmMesh && aWeights[i]>0.0){
+      vec4 axis=uMeshAxis[b],d=uMeshDepth[b];
+      vec2 local=aPos*vec2(uMeshAspect,1.0)-axis.xy;
+      float t=clamp(dot(local,axis.zw),0.0,1.0);
+      float across=dot(local,vec2(-axis.w,axis.z))/max(length(axis.zw)*d.z,1e-5);
+      float curve=sqrt(max(0.0,1.0-across*across));
+      z+=aWeights[i]*(mix(d.x,d.y,t)+d.w*curve);
+    }
   }
   // 位置ピンは周囲から平行移動分だけ引く。完全固定ではピン周囲の回転も止める。
   vec2 correction=vec2(0.0);float total=0.0;
@@ -827,7 +850,7 @@ void main() {
   }
   dest+=correction/max(1.0,total);
   vSource=aPos;
-  gl_Position=vec4(dest*2.0-1.0,0.0,1.0);
+  gl_Position=vec4(dest*2.0-1.0,clamp(-z,-0.98,0.98),1.0);
 }`;
 const pieceFS=`#version 300 es
 precision highp float;
@@ -1996,6 +2019,7 @@ for(const k of Object.keys(pullDefaults)) $('#'+k).oninput=e=>{
   if(rig){rig[k]=+e.target.value;syncPullSettings();saveRig();}
 };
 function keepSoft(r) {
+  if(r && rig?.armMesh && r.armMesh==null)r.armMesh=structuredClone(rig.armMesh);
   if(r && rig?.arrows && r.arrows==null){r.arrows=structuredClone(rig.arrows);r.arrowsOn=rig.arrowsOn;}
   for(const k of Object.keys(pullDefaults)) if(r && rig && r[k]==null) r[k]=rigValue(k);
   if(r && !r.disabledBones && rig?.disabledBones) r.disabledBones=[...rig.disabledBones];
@@ -2006,6 +2030,43 @@ function keepSoft(r) {
   }
   return r;
 }
+const armControls={armLength:'length',armWidth:'width',armDepth:'depth'};
+const armReady=()=>!!(rig?.parts.body && rig.parts.arms && boneOn(rig,0) && layersOn() &&
+  ((boneOn(rig,2)&&boneOn(rig,3)) || (boneOn(rig,4)&&boneOn(rig,5))));
+const armConfig=side=>{
+  const a=rig?.armMesh?.[side];
+  return {length:clamp(a?.length || 100,70,135)/100,width:clamp(a?.width || 100,65,140)/100,depth:clamp(a?.depth || 100,35,135)/100};
+};
+function syncArmControls(){
+  const ready=armReady(),on=!!rig?.armMesh?.on,back=rig?.armMesh?.direction==='back';
+  $('#armMeshEnabled').checked=on;$('#armMeshEnabled').disabled=!ready;
+  $('#armMeshSettings').hidden=!ready || !on;
+  $('#armMeshHint').textContent=ready ? on?'閲覧画面で前後を選び、手を胸に向かってドラッグします。指を離すと元の姿勢に戻ります。':'有効にすると、閲覧画面で腕の前後を選べます。':'切り抜きと胴体・腕の骨格が必要です。';
+  $('#armDepthControls').hidden=!ready || !on || !S.rigOn || !S.puppetDrag || mode!==0;
+  for(const [id,active] of [['armFront',!back],['armBack',back]]){
+    $('#'+id).classList.toggle('on',active);$('#'+id).setAttribute('aria-pressed',String(active));
+  }
+  const config=armConfig($('#armMeshSide').value);
+  for(const [id,key] of Object.entries(armControls)){
+    const input=$('#'+id);input.value=Math.round(config[key]*100);
+    input.closest('.field').querySelector('output').textContent=input.value+'%';
+  }
+}
+$('#armMeshEnabled').onchange=e=>{
+  if(!armReady())return;
+  (rig.armMesh ??= {}).on=e.target.checked;
+  resetPhys();saveRig();syncArmControls();
+};
+$('#armMeshSide').onchange=syncArmControls;
+for(const [id,key] of Object.entries(armControls))$('#'+id).oninput=e=>{
+  if(!rig?.armMesh?.on)return;
+  (rig.armMesh[$('#armMeshSide').value] ??= {})[key]=+e.target.value;
+  saveRig();syncArmControls();
+};
+for(const [id,direction] of [['armFront','front'],['armBack','back']])$('#'+id).onclick=()=>{
+  if(!rig?.armMesh?.on)return;
+  rig.armMesh.direction=direction;saveRig();syncArmControls();showUI();
+};
 const MAX_PINS=12;
 let pinEditing=false, pinSelected=-1, pull=null;
 function pinsFor(r){
@@ -2564,7 +2625,7 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
 }
 // 格子の各点が、どの骨にどれだけ付いて動くか（骨から離れるほど動かない）と、塗った範囲の揺れ方を先に計算しておく
 function buildWeights() {
-  if (rigW?.pieces) { const r=rigW.pieces; gl.deleteFramebuffer(r.fb); gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
+  if (rigW?.pieces) { const r=rigW.pieces; gl.deleteFramebuffer(r.fb); if(r.depthBuffer)gl.deleteRenderbuffer(r.depthBuffer);gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
   rigW = null;
   if (!img || (!rig && !mask && !cut)) return;
   const asp = img.srcW / img.srcH;
@@ -2799,7 +2860,8 @@ function makeBonePieces(W) {
   if (!floating) gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB10_A2,cut.w,cut.h,0,gl.RGBA,gl.UNSIGNED_INT_2_10_10_10_REV,null);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   return {visible,fb,vao:mesh,vertices,indices,count:elements.length,encoding:new Float32Array(floating ? [0,1] : [0.5,2]),
-    ids,w,h,pins,legPins,pinUniform:new Float32Array(MAX_PINS*4),pinCorrection:new Float32Array(MAX_PINS*3),base:new Float64Array(NB*6),x:new Float32Array(NB*3),y:new Float32Array(NB*3)};
+    ids,w,h,pins,legPins,pinUniform:new Float32Array(MAX_PINS*4),pinCorrection:new Float32Array(MAX_PINS*3),base:new Float64Array(NB*6),x:new Float32Array(NB*3),y:new Float32Array(NB*3),
+    axis:new Float32Array(NB*4),meshDepth:new Float32Array(NB*4)};
 }
 function surfacePins(W,ids,w,h,verts,cols,rows){
   const pins=pinsFor(rig).filter(pin=>pin.joint ? jointOn(pin.joint) : pointOnSubject(pin.uv)).map(pin=>{
@@ -2842,9 +2904,53 @@ function updatePinUniforms(W,r){
     r.pinCorrection.set([u-px,v-py,pin.mode==='full'?1:0],3*i);
   }
 }
+// 肩を支点に、手のXYZへ届くひじの位置を求める。ひじは元の曲がる側を使う。
+function solveArmMesh(W,p,r){
+  const upper=p.arm.upper, fore=upper+1, P=W.g.P;
+  const base=[P[BONES[upper].a],P[BONES[fore].a],P[BONES[fore].b]];
+  const rest=[bonePoint(W,upper,base[0]),bonePoint(W,fore,base[1]),bonePoint(W,fore,base[2])];
+  const [root,elbow,hand]=rest, mix=p.arm.amount, T=W.g.T;
+  const config=armConfig(upper===2?'A':'B');
+  const length=1+(config.length-1)*mix, width=1+(config.width-1)*mix;
+  const l1=dist2(root,elbow)*length, l2=dist2(elbow,hand)*length;
+  const maxReach=(l1+l2)*.998, minReach=Math.abs(l1-l2)+.0001;
+  const offset=p.arm.offset;
+  const v=[hand[0]+offset[0]-root[0],hand[1]+offset[1]-root[1],offset[2]];
+  const d0=Math.hypot(...v);
+  if(l1<.002 || l2<.002 || d0<1e-5)return false;
+  const d=clamp(d0,minReach,maxReach),axis=v.map(x=>x/d0);
+  const segment=[elbow[0]-root[0],elbow[1]-root[1],0];
+  const parallel=segment[0]*axis[0]+segment[1]*axis[1];
+  let bend=segment.map((x,i)=>x-parallel*axis[i]);
+  let norm=Math.hypot(...bend);
+  if(norm<.0005){const sign=upper===2?1:-1;bend=[-axis[1]*sign,axis[0]*sign,0];norm=Math.hypot(...bend);}
+  if(norm<1e-6){bend=[0,1,0];norm=1;}
+  const line=(d*d+l1*l1-l2*l2)/(2*d), arc=Math.sqrt(Math.max(0,l1*l1-line*line));
+  const solved=[[root[0],root[1],0],axis.map((x,i)=>(root[i]||0)+line*x+arc*bend[i]/norm),axis.map((x,i)=>(root[i]||0)+d*x)];
+  for(let j=1;j<3;j++)for(let i=0;i<2;i++)solved[j][i]=rest[j][i]+(solved[j][i]-rest[j][i])*mix;
+  for(let b=0;b<NB;b++){
+    const A=P[BONES[b].a], B=P[BONES[b].b], x=B[0]-A[0],y=B[1]-A[1];
+    const scl=Math.max(1e-6,x*x+y*y);
+    r.axis.set([A[0],A[1],x/scl,y/scl],b*4);
+    const z=b===0?.14:b===1?.24:b>=2 && b<=5?.22:.06;
+    r.meshDepth.set([z,z,b===0?Math.max(.12*T,dist2(P.shoA,P.shoB)*.6):.15*T,b===0?.095:0],b*4);
+  }
+  for(let j=0;j<2;j++){
+    const A=base[j],B=base[j+1],a=solved[j],b=solved[j+1];
+    const x=B[0]-A[0],y=B[1]-A[1],len=Math.hypot(x,y),ux=x/len,uy=y/len;
+    const vx=b[0]-a[0],vy=b[1]-a[1],screenLen=Math.max(1e-5,Math.hypot(vx,vy));
+    const nx=-vy/screenLen*width,ny=vx/screenLen*width;
+    const xx=vx/len*ux-nx*uy,xy=vx/len*uy+nx*ux;
+    const yx=vy/len*ux-ny*uy,yy=vy/len*uy+ny*ux;
+    W.A.set([xx,xy,yx,yy,a[0]-xx*A[0]-xy*A[1],a[1]-yx*A[0]-yy*A[1]],(upper+j)*6);
+    r.meshDepth.set([.16+1.6*a[2]/T*mix,.16+1.6*b[2]/T*mix,T*(j===0?.15:.12),.065*width],(upper+j)*4);
+  }
+  return true;
+}
 function drawBonePieces(W) {
   const r=W.pieces;
   r.base.set(W.A); boneAffines(W); r.valid=true;
+  const armMesh=!!(pull?.arm && solveArmMesh(W,pull,r));
   for(let b=0;b<NB;b++){
     const i=b*6,j=b*3,A=W.A,B=r.base;
     // 通常の姿勢からドラッグ後の姿勢への差分。各頂点には周囲の骨の回転を適用する。
@@ -2857,9 +2963,21 @@ function drawBonePieces(W) {
   }
   const u=pieceProg.u;
   gl.bindFramebuffer(gl.FRAMEBUFFER,r.fb);gl.viewport(0,0,cut.w,cut.h);
+  if(armMesh && !r.depthBuffer){
+    r.depthBuffer=gl.createRenderbuffer();gl.bindRenderbuffer(gl.RENDERBUFFER,r.depthBuffer);
+    gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,cut.w,cut.h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,r.depthBuffer);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,null);
+  }
   const dithering=gl.isEnabled(gl.DITHER);gl.disable(gl.DITHER);
-  gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(pieceProg.p);gl.bindVertexArray(r.vao);
+  if(armMesh){gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.clearDepth(1);}
+  gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|(armMesh?gl.DEPTH_BUFFER_BIT:0));gl.useProgram(pieceProg.p);gl.bindVertexArray(r.vao);
   gl.uniform3fv(u['uX[0]'],r.x);gl.uniform3fv(u['uY[0]'],r.y);
+  gl.uniform1i(u.uArmMesh,armMesh?1:0);
+  if(armMesh){
+    gl.uniform1f(u.uMeshAspect,W.asp);
+    gl.uniform4fv(u['uMeshAxis[0]'],r.axis);gl.uniform4fv(u['uMeshDepth[0]'],r.meshDepth);
+  }
   gl.uniform1i(u.uPinCount,r.pins.length);
   if(r.pins.length){
     updatePinUniforms(W,r);
@@ -2869,6 +2987,7 @@ function drawBonePieces(W) {
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,warpTex);gl.uniform1i(u.uBaseWarp,1);
   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,layer.tex);gl.uniform1i(u.uMask,2);
   gl.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_SHORT,0); gl.bindVertexArray(vao);
+  if(armMesh)gl.disable(gl.DEPTH_TEST);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.activeTexture(gl.TEXTURE0);if(dithering)gl.enable(gl.DITHER);
 }
 // 支点自身のピンは回転可能。子孫のピンを動かしてしまう親骨は回さない。
@@ -2906,12 +3025,22 @@ function makePull(uv, previous=null) {
 function startPull(uv) {
   const previous=pull;
   pull=makePull(uv,previous);
+  if(pull && pull.bone>=2 && pull.bone<=5 && rig.armMesh?.on && armReady()){
+    const upper=pull.bone<4?2:4;
+    if(boneOn(rig,upper) && boneOn(rig,upper+1) &&
+      canRotateForPull(upper) && canRotateForPull(upper+1) &&
+      !rigW.pieces.pins.some(pin=>pin.bone===upper || pin.bone===upper+1)){
+      pull.arm={upper,amount:0,offset:[0,0,0]};
+      pull.radius=Math.max(pull.radius,rigW.g.T*1.25);
+    }
+  }
   if(pull && !previous)rigW.pieces.valid=false;
 }
 const pullLimits={spine:0.13,head:0.27,uarm:0.32,farm:0.48,thigh:0.30,shin:0.43};
 // 手先から親へ順に、指に近づく関節角を求める。骨の長さと支点の位置は変えない。
 function aimPull(dx,dy) {
   const p=pull,W=rigW, goal=[p.origin[0]+dx,p.origin[1]+dy];
+  if(p.arm){p.drive=[dx,dy];return;}
   const {pins,legPins}=W.pieces;
   const canShift=!pins.some(pin=>pin.mode==='full') &&
     !legPins.some(pin=>p.bone===pin.bone || p.bone===pin.bone-1);
@@ -3036,6 +3165,15 @@ function stepPull(h) {
   const damping=2*Math.sqrt(115)*Math.pow(0.18,S.releaseSway/100);
   p.extension+=((held?p.extensionGoal:0)-p.extension)*(1-Math.exp(-h/.075));
   let activity=p.extension;
+  if(p.arm){
+    const settings=armConfig(p.arm.upper===2?'A':'B');
+    const direction=rig.armMesh?.direction==='back'?-1:1;
+    const z=direction*rigW.g.T*.48*settings.depth;
+    const goal=held?[...p.drive,z]:[0,0,0],f=1-Math.exp(-h/.065);
+    p.arm.amount+=(Number(held)-p.arm.amount)*f;
+    for(let i=0;i<3;i++)p.arm.offset[i]+=(goal[i]-p.arm.offset[i])*f;
+    activity=Math.max(activity,p.arm.amount);
+  }
   if(p.auto)for(let b=0;b<NB;b++){
     p.extensions[b]+=((held?p.extensionTargets[b]:0)-p.extensions[b])*(1-Math.exp(-h/.075));
     activity=Math.max(activity,Math.abs(p.extensions[b]));
@@ -3256,7 +3394,7 @@ function stepRig(dt) {
   if(pull)change=Math.max(change,Math.abs(pull.extension-pull.lastExtension));
   if(pull?.auto)for(let b=0;b<NB;b++)change=Math.max(change,Math.abs(pull.extensions[b]-pull.lastExtensions[b]));
   if(pull) for(let i=0;i<2;i++)change=Math.max(change,Math.abs(pull.shift[i]-pull.lastShift[i]));
-  if (phys.active && !(hadPull && !pull) && change<2e-5) return;
+  if (phys.active && !(hadPull && !pull) && !pull?.arm && change<2e-5) return;
   if(pull){pull.lastShift=[...pull.shift];pull.lastExtension=pull.extension;if(pull.auto)pull.lastExtensions.set(pull.extensions);}
   if (pull) phys.lastDrag.set(pull.angles); else phys.lastDrag.fill(0);
   phys.last.set(phys.th); phys.lastBreath = phys.breath; phys.lastBob = phys.bob; phys.lastHy = phys.hy;
@@ -4904,6 +5042,7 @@ function unbusy() { $('#busy').classList.remove('show'); }
 const MOTION_LABEL = { off: '傾き: オフ', asking: '傾き: 確認中', waiting: '傾き: 待機中', on: '傾き: オン', denied: '傾き: 不許可', unsupported: '傾き: 非対応', nosensor: '傾き: マウス' };
 function updateUI() {
   syncPullSettings();
+  syncArmControls();
   const has = !!img;
   ['#btnEstimate', '#btnView', '#btnRecenter', '#btnRig'].forEach((id) => { $(id).disabled = !has; });
   $('#btnRig').disabled=!has || motionReady!==img.src;
