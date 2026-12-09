@@ -125,7 +125,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.19</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.20</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -258,10 +258,12 @@
     <button class="btn" id="btnClearMask">全部消す</button>
   </div>
   <div class="row" id="cutTools" hidden>
+    <button class="btn" id="btnCutAI">AIで人物を切り抜く</button>
     <button class="btn" id="btnCutAuto">深度から自動</button>
     <span class="grp">境目の深さ<button class="btn" data-step="cutThr" data-delta="-1" aria-label="境目の深さを0.01減らす">−</button><input type="range" id="cutThr" min="0.02" max="0.98" step="0.01" value="0.5"><button class="btn" data-step="cutThr" data-delta="1" aria-label="境目の深さを0.01増やす">＋</button><output id="cutThrOut"></output></span>
-    <span class="seg" id="cutMat"><button class="btn" data-cmat="add">足す</button><button class="btn" data-cmat="sub">削る</button></span>
-    <span class="grp">太さ<input type="range" id="cutSize" min="8" max="160" step="1" value="44"></span>
+    <span class="seg" id="cutMat"><button class="btn" data-cmat="add">足す</button><button class="btn" data-cmat="sub">削る</button><button class="btn" data-cmat="magic">マジック消しゴム</button></span>
+    <label class="grp" id="cutBrushWidth">太さ<input type="range" id="cutSize" min="8" max="160" step="1" value="44"></label>
+    <label class="grp" id="cutMagicRange" hidden>似た色の範囲<input type="range" id="cutMagicTolerance" min="8" max="64" step="1" value="22"></label>
     <button class="btn" id="btnCutUndo">戻す</button>
     <button class="btn" id="btnCutClear">切り抜きをやめる</button>
     <button class="btn" id="backgroundAI">AIで背景を補完</button>
@@ -364,10 +366,11 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.19';
+const VERSION = '0.9.20';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+const CUT_MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite';
 const EYE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task';
 const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
 
@@ -1683,6 +1686,9 @@ canvas.addEventListener('pointerdown', (e) => {
     if(editMode==='arrows' && !arrowPreviewing && !dragImage && startArrow(e.clientX,e.clientY))return;
     if(editMode==='head' && !dragImage && startWire(e.clientX,e.clientY))return;
     if ((editMode === 'eyes' || editMode === 'mouth') && !dragImage && beginEyePoint(e.clientX,e.clientY)) return;
+    if (editMode==='cut' && brush.cmat==='magic' && !dragImage) {
+      g={type:'magic',x:e.clientX,y:e.clientY};return;
+    }
     if ((editMode === 'paint' || editMode === 'cut') && !dragImage) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
     if (n) {
@@ -1755,6 +1761,8 @@ function pointerEnd(e) {
     [view.ax,view.ay] = center;
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
+  if (g?.type==='magic' && e.type==='pointerup' && !ptrs.size && Math.hypot(e.clientX-g.x,e.clientY-g.y)<=10)
+    eraseSimilarCut(e.clientX,e.clientY);
   if(g?.type==='arrow' && e.type==='pointerup')finishArrow(e.clientX,e.clientY);
   if(g?.type==='wire')persistHead();
   if (g?.type === 'joint') saveRig();
@@ -2053,7 +2061,7 @@ function setRig(r) { endRigEdit(false); rig = r || null; resetPhys(); buildWeigh
 const MKEY = 'nozoki.mask.', CKEY = 'nozoki.cut.';
 const MAT_COLOR = { hang: '#ff9628', soft: '#46c8ff' };
 let mask = null, maskUndo = [], maskTimer = 0, cursor = null;
-let cut = null, cutUndo = [], cutTimer = 0, cutChanged = false, layer = null;
+let cut = null, cutUndo = [], cutTimer = 0, cutChanged = false, cutRevision=0, layer = null;
 const brush = { mat: 'hang', cmat: 'add', size: 44 };
 function newCanvasMask(L) {   // 長辺 L
   const asp = img.srcW / img.srcH;
@@ -2079,7 +2087,7 @@ function saveCanvasMask(prefix, m) {
 function saveMask() { clearTimeout(maskTimer); maskTimer=0; saveCanvasMask(MKEY, mask); }
 function saveCut() { clearTimeout(cutTimer); cutTimer=0; saveCanvasMask(CKEY, cut); }
 const saveMaskSoon = () => { clearTimeout(maskTimer); maskTimer = setTimeout(saveMask, 700); };
-const saveCutSoon = () => { cutChanged = true; cancelBackground(); clearTimeout(cutTimer); cutTimer = setTimeout(saveCut, 700); };
+const saveCutSoon = () => { cutChanged = true; cutRevision++; cancelBackground(); clearTimeout(cutTimer); cutTimer = setTimeout(saveCut, 700); };
 // 戻り値：保存なし → undefined、消した → null
 async function loadCanvasMask(prefix, key, L) {
   let s = null; try { s = localStorage.getItem(prefix + key); } catch {}
@@ -2187,7 +2195,7 @@ function endPaint(cancel) {
 }
 
 // ---- 切り抜き：人物と背景を2つの層に分ける
-function dropCut() { cut = null; cutUndo = []; cutChanged = false; freeLayer(); }
+function dropCut() { cut = null; cutUndo = []; cutChanged = false; cutRevision++; freeLayer(); }
 function freeLayer() { if (layer) { gl.deleteTexture(layer.tex); gl.deleteTexture(layer.fill); gl.deleteTexture(layer.edge); } layer = null; dirty = true; }
 const layersOn = () => !!(layer && S.cutOn);
 // 深度から人物の範囲を作る。thr：これより手前を人物とする（省略すると自動）
@@ -4189,8 +4197,120 @@ const HINT = {
   bone: '点をドラッグして、頭の中心・首・胸・腰・肩・ひじ・手首・ひざ・足首に合わせます。点に触れると、その関節の柔らかさを下で変えられます（左右は画面で見た向き）。2本指で拡大・縮小でき、画像の外にも置けます',
   bone0: '骨格がありません。「自動で推定」か「ひな形」で置きます。骨格を置かずに、塗った範囲だけを揺らすこともできます',
   paint: '髪・布は下ほど揺れます。やわらかは水色が濃いところほど大きく揺れます。指を離して重ね塗りすると濃くなります。2本指で拡大・移動',
-  cut: '人物の範囲を決めます（緑は除外、元の色は人物）。「深度から自動」で作り、境目の深さで調整し、はみ出しや足りない所はブラシで直します。切り抜くと背景は固定され、人物だけが揺れます',
+  cut: '緑は除外、元の色は人物です。「AIで人物を切り抜く」で輪郭を作り、「足す」「削る」で調整します。「深度から自動」も使えます。',
+  magic: '消したい所をタップすると、つながった似た色が切り抜きから外れます。消えすぎたら「戻す」を押し、似た色の範囲を狭くします。',
 };
+let detectingCut=false;
+async function applyAICut(){
+  if(!img || detectingCut || !rigEdit || editMode!=='cut')return;
+  clearTimeout(cutThrTimer);cutThrDrag=false;
+  const {src,srcW,srcH}=img, revision=cutRevision;
+  const current=()=>img?.src===src && rigEdit && editMode==='cut' && cutRevision===revision;
+  detectingCut=true;
+  busy('人物を切り抜くAIを準備中…');
+  let segmenter;
+  try{
+    const mp=await import(`${MP_URL}/vision_bundle.mjs`);
+    const files=await mp.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+    segmenter=await mp.ImageSegmenter.createFromOptions(files,{
+      baseOptions:{modelAssetPath:CUT_MODEL,delegate:'CPU'},runningMode:'IMAGE',
+      outputCategoryMask:false,outputConfidenceMasks:true,
+    });
+    if(!current())return;
+    busyText('人物と背景を判別中…');
+    await new Promise(r=>setTimeout(r,30));
+    if(!current())return;
+    const scale=Math.min(1,384/Math.max(srcW,srcH));
+    const input=drawToCanvas(src,Math.max(1,Math.round(srcW*scale)),Math.max(1,Math.round(srcH*scale)));
+    const m=newCut();
+    let found=false;
+    segmenter.segment(input,({confidenceMasks})=>{
+      // モデルの第0分類は背景。1から引いて髪・肌・服・小物をまとめて前景にする。
+      const background=confidenceMasks?.[0];
+      if(!background)throw Error('人物の範囲を読み取れませんでした。');
+      found=refineAICut(m,src,background.getAsFloat32Array(),background.width,background.height);
+    });
+    if(!found){
+      toast('人物の輪郭を見つけられませんでした。「深度から自動」かブラシをお試しください。',5000);
+      return;
+    }
+    cut??=newCut();
+    pushUndo(paintTarget());cut=m;brush.cmat='add';
+    saveCutSoon();updateRigBar();dirty=true;
+    toast('緑が背景です。必要なら「足す」「削る」で直して「完了」を押してください。',4000);
+  }catch(e){
+    console.warn('人物のAI切り抜き',e);
+    if(current())toast('人物のAI切り抜きに失敗しました。\n'+String(e.message || e).slice(0,150),6000);
+  }finally{
+    try{segmenter?.close();}finally{detectingCut=false;unbusy();}
+  }
+}
+function refineAICut(m,src,background,w,h){
+  const rgba=drawToCanvas(src,m.w,m.h).getContext('2d').getImageData(0,0,m.w,m.h).data;
+  const guide=drawToCanvas(src,w,h).getContext('2d').getImageData(0,0,w,h).data;
+  const mask=m.ctx.createImageData(m.w,m.h),out=mask.data;
+  const ids=new Int32Array(4),weights=new Float32Array(4);
+  let inside=0,outside=0;
+  // 判定が変わる輪郭付近では、元画像の色が近い側に境界を寄せる。
+  for(let y=0;y<m.h;y++)for(let x=0;x<m.w;x++){
+    const u=clamp((x+.5)*w/m.w-.5,0,w-1),v=clamp((y+.5)*h/m.h-.5,0,h-1);
+    const x0=Math.floor(u),y0=Math.floor(v),x1=Math.min(x0+1,w-1),y1=Math.min(y0+1,h-1);
+    ids[0]=y0*w+x0;ids[1]=y0*w+x1;ids[2]=y1*w+x0;ids[3]=y1*w+x1;
+    const q=(y*m.w+x)*4;
+    const nearest=background[Math.round(v)*w+Math.round(u)];
+    let bg=nearest;
+    const nearEdge=(nearest>.22 && nearest<.78) || Math.max(
+      Math.abs(background[ids[0]]-nearest),Math.abs(background[ids[1]]-nearest),
+      Math.abs(background[ids[2]]-nearest),Math.abs(background[ids[3]]-nearest))>.08;
+    if(nearEdge){
+      const tx=u-x0,ty=v-y0;
+      weights[0]=(1-tx)*(1-ty);weights[1]=tx*(1-ty);weights[2]=(1-tx)*ty;weights[3]=tx*ty;
+      let sum=0,total=0;
+      for(let k=0;k<4;k++){
+        const p=ids[k]*4;
+        const delta=(rgba[q]-guide[p])**2+(rgba[q+1]-guide[p+1])**2+(rgba[q+2]-guide[p+2])**2;
+        const weight=weights[k]/(1+delta/2304);
+        total+=weight;sum+=weight*background[ids[k]];
+      }
+      bg=sum/total;
+    }
+    const a=smoothstep(.28,.72,1-bg);
+    if(a>.5)inside++;else outside++;
+    out[q]=out[q+1]=out[q+2]=255;out[q+3]=a*255;
+  }
+  if(inside<m.w*m.h*.002 || outside<m.w*m.h*.002)return false;
+  m.ctx.putImageData(mask,0,0);return true;
+}
+function eraseSimilarCut(x,y){
+  if(!cut){toast('先にAIか深度で人物を切り抜いてください。');return;}
+  const [u,v]=screenToUV(x,y,effCenter(),view.zoom);
+  if(u<0 || u>=1 || v<0 || v>=1)return;
+  const {w,h,ctx}=cut;
+  const seed=Math.floor(v*h)*w+Math.floor(u*w);
+  const mask=ctx.getImageData(0,0,w,h);
+  if(!mask.data[seed*4+3]){toast('すでに除外されています。元の色が見える所をタップしてください。');return;}
+  const colors=drawToCanvas(img.src,w,h).getContext('2d').getImageData(0,0,w,h).data;
+  const s=seed*4, limit=3*Number($('#cutMagicTolerance').value)**2;
+  const queue=new Int32Array(w*h);
+  let count=0;
+  function visit(i){
+    const p=i*4;
+    if(!mask.data[p+3])return;
+    const delta=(colors[p]-colors[s])**2+(colors[p+1]-colors[s+1])**2+(colors[p+2]-colors[s+2])**2;
+    if(delta>limit)return;
+    mask.data[p+3]=0;queue[count++]=i;
+  }
+  visit(seed);
+  for(let j=0;j<count;j++){
+    const i=queue[j],col=i%w;
+    if(col)visit(i-1);
+    if(col<w-1)visit(i+1);
+    if(i>=w)visit(i-w);
+    if(i<w*(h-1))visit(i+w);
+  }
+  pushUndo(paintTarget());ctx.putImageData(mask,0,0);
+  saveCutSoon();updateRigBar();dirty=true;
+}
 // 深度から切り抜きを作り直す（undo：取り消せるよう、今の切り抜きを残す）
 function applyAutoCut(thr, undo) {
   if (!depth) { toast('深度マップがないので自動では作れません。\nブラシで人物を塗ってください。', 4000); return; }
@@ -4230,7 +4350,7 @@ function drawOverlay() {
     if (rig && !(pinEditing && editMode==='bone'))drawSkeleton(paint || cutM ? 0.3 : 1,!paint && !cutM);
     if(rig && editMode==='bone')drawAnchors();
   }
-  if ((paint || cutM) && cursor) {
+  if ((paint || (cutM && brush.cmat!=='magic')) && cursor) {
     ovx.beginPath(); ovx.arc(cursor.x, cursor.y, brush.size / 2, 0, Math.PI * 2);
     ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.stroke();
     ovx.lineWidth = 1.5; ovx.strokeStyle = cutM ? (brush.cmat === 'sub' ? '#14da53' : '#ffffff') : brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
@@ -4303,7 +4423,9 @@ function updateRigBar() {
   }
   $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? (arrowPreviewing ? '再生中に動点を選び、速さや開始の遅れを調整できます。動き出す順番は「先頭から再生」で確認できます。' : '人物の上で矢印を引くか、始点と終点をタップします。「プレビュー再生」で動きを見ながら調整できます。') : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? $('#headPointMode').value==='face' ? '金色の点を両目の中心・鼻先・両耳の付け根・口の中心に合わせます。左右は画面上の向きです。' : '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '自動検出を待つか、範囲を作って顔の位置に合わせてください。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
     : editMode === 'eyes' ? '頭の骨格から両目と口を一括配置できます。ピンチで拡大し、ずれた点をドラッグします。'
-    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? HINT.cut : rig && pinEditing ? '人物の上をタップしてピンを置き、ドラッグして位置を調整します。既存のピンをタップすると固定方法を変更できます。' : rig ? HINT.bone : HINT.bone0;
+    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? (brush.cmat==='magic'?HINT.magic:HINT.cut) : rig && pinEditing ? '人物の上をタップしてピンを置き、ドラッグして位置を調整します。既存のピンをタップすると固定方法を変更できます。' : rig ? HINT.bone : HINT.bone0;
+  $('#cutMagicRange').hidden=brush.cmat!=='magic';
+  $('#cutBrushWidth').hidden=brush.cmat==='magic';
   syncBackgroundPlate();
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth; syncFine('cutThr');
@@ -4774,6 +4896,7 @@ $('#btnCutUndo').addEventListener('click', () => undoPaint(paintTarget()));
 $('#btnCutClear').addEventListener('click', () => clearPaint(paintTarget()));
 $('#cutMat').addEventListener('click', (e) => { const m = e.target.closest('[data-cmat]')?.dataset.cmat; if (m) { brush.cmat = m; updateRigBar(); } });
 $('#btnCutAuto').addEventListener('click', () => applyAutoCut(null, true));
+$('#btnCutAI').addEventListener('click',applyAICut);
 let cutThrTimer = 0, cutThrDrag = false;
 $('#cutThr').addEventListener('input', (e) => {   // 境目の深さ：動かしている間に切り抜きを作り直す
   const v = +e.target.value; $('#cutThrOut').textContent = v.toFixed(2);
