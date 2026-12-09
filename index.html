@@ -35,7 +35,7 @@
   #bar[hidden] + #btnSettings {display:none}
   #armDepthControls {position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));z-index:6}
   body.rig-edit #armDepthControls, body.setup-open #armDepthControls {display:none}
-  #panelBackgroundStatus {display:block;overflow-wrap:anywhere}
+  #panelBackgroundStatus,#clothesStatus {display:block;overflow-wrap:anywhere}
   body.ui-hidden #bar, body.ui-hidden #notice { opacity: 0; transform: translateY(-8px); pointer-events: none; }
   body.ui-hidden #notice { transform: translate(-50%, 8px); }
   #start { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -127,7 +127,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.23</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.24</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -151,7 +151,7 @@
   <button class="btn" id="btnRecenter">基準リセット</button>
 </div>
 <button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">設定</button>
-<div id="armDepthControls" class="seg" aria-label="手を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">胸の前</button><button class="btn" id="armBack" aria-pressed="false">背中側</button></div>
+<div id="armDepthControls" class="seg" aria-label="手足を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">手前</button><button class="btn" id="armBack" aria-pressed="false">奥側</button></div>
 
 <div id="notice"></div>
 <dialog id="imageChooser" style="max-height:78dvh;max-width:90vw;overflow:auto;touch-action:pan-y;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:12px">
@@ -333,15 +333,18 @@
   <div class="field"><div class="lab"><label for="boneFollow">他の骨の追従（画像別）</label><output id="boneFollowOut"></output></div><input type="range" id="boneFollow" min="0" max="100" step="1"></div>
   <div class="field"><div class="lab"><label for="releaseSway">離した後の揺れ</label><output></output></div>
     <input id="releaseSway" type="range" data-k="releaseSway" min="0" max="100" step="1" data-fmt="%"></div>
-  <h3>腕と胴体の3D（画像別）</h3>
+  <h3>手足と胴体の3D（画像別）</h3>
   <label class="chk"><input type="checkbox" id="armMeshEnabled">腕を胸の前・背中側へ動かす</label>
+  <label class="chk"><input type="checkbox" id="legMeshEnabled">脚を別の脚の手前・奥へ動かす</label>
+  <button class="btn" id="clothesAI" disabled>隠れた服をAIで補完</button>
+  <output class="note" id="clothesStatus" role="status"></output>
   <div id="armMeshSettings" hidden>
-    <button class="btn" id="armRestAI">元の腕の奥行きをAIで推定</button>
+    <button class="btn" id="armRestAI">元の手足の奥行きをAIで推定</button>
     <output id="armRestStatus" class="note" role="status"></output>
-    <label class="grp">調整する腕 <select id="armMeshSide"><option value="A">画面左</option><option value="B">画面右</option></select></label>
-    <label class="grp">写真での腕の位置 <select id="armRestPosition"><option value="auto">自動</option><option value="front">胸の前</option><option value="side">胴の横</option><option value="back">背中側</option></select></label>
-    <div class="field"><div class="lab"><label for="armLength">腕の長さ</label><output></output></div><input id="armLength" type="range" min="70" max="135" step="1"></div>
-    <div class="field"><div class="lab"><label for="armWidth">腕の太さ</label><output></output></div><input id="armWidth" type="range" min="65" max="140" step="1"></div>
+    <label class="grp">調整する部位 <select id="armMeshSide"><option value="A">画面左の腕</option><option value="B">画面右の腕</option><option value="legA">画面左の脚</option><option value="legB">画面右の脚</option></select></label>
+    <label class="grp">写真での位置 <select id="armRestPosition"><option value="auto">自動</option><option value="front">手前</option><option value="side">同じ奥行き</option><option value="back">奥側</option></select></label>
+    <div class="field"><div class="lab"><label for="armLength">長さ</label><output></output></div><input id="armLength" type="range" min="70" max="135" step="1"></div>
+    <div class="field"><div class="lab"><label for="armWidth">太さ</label><output></output></div><input id="armWidth" type="range" min="65" max="140" step="1"></div>
     <div class="field"><div class="lab"><label for="armDepth">前後に動かす深さ</label><output></output></div><input id="armDepth" type="range" min="35" max="135" step="1"></div>
   </div>
   <p class="note" id="armMeshHint">切り抜きと肩・ひじ・手首の骨格が必要です。</p>
@@ -384,7 +387,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.23';
+const VERSION = '0.9.24';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -824,7 +827,7 @@ layout(location=2) in vec4 aWeights;
 uniform highp sampler2D uBaseWarp;
 uniform vec3 uX[10],uY[10];
 uniform bool uArmMesh;
-uniform bool uTorsoUnderlay;
+uniform highp int uUnderlayBone;
 uniform float uMeshAspect;
 uniform vec4 uMeshAxis[10],uMeshDepth[10];
 uniform int uPinCount;
@@ -858,12 +861,14 @@ void main() {
     total+=w;
   }
   dest+=correction/max(1.0,total);
-  if(uTorsoUnderlay){
-    vec4 axis=uMeshAxis[0],d=uMeshDepth[0];
+  if(uUnderlayBone>=0){
+    int b=uUnderlayBone;
+    vec4 axis=uMeshAxis[b],d=uMeshDepth[b];
     vec2 local=aPos*vec2(uMeshAspect,1.0)-axis.xy;
+    float t=clamp(dot(local,axis.zw),0.0,1.0);
     float across=dot(local,vec2(-axis.w,axis.z))/max(length(axis.zw)*d.z,1e-5);
-    z=d.x+d.w*sqrt(max(0.0,1.0-across*across))-0.003;
-    dest=base;
+    z=mix(d.x,d.y,t)+d.w*sqrt(max(0.0,1.0-across*across))-0.003;
+    dest=vec2(dot(uX[b],q),dot(uY[b],q));
   }
   vSource=aPos;
   gl_Position=vec4(dest*2.0-1.0,clamp(-z,-0.98,0.98),1.0);
@@ -872,15 +877,19 @@ const pieceFS=`#version 300 es
 precision highp float;
 uniform sampler2D uMask;
 uniform sampler2D uTorsoPatchMask;
-uniform bool uTorsoUnderlay;
+uniform highp int uUnderlayBone;
 uniform vec2 uInvSize,uMapEncoding;
 in vec2 vSource;
 out vec4 o;
 void main(){
   if(texture(uMask,vSource).g<0.45) discard;
-  if(uTorsoUnderlay && texture(uTorsoPatchMask,vSource).a<0.5)discard;
+  if(uUnderlayBone>=0){
+    ivec2 size=textureSize(uTorsoPatchMask,0);
+    float label=texelFetch(uTorsoPatchMask,clamp(ivec2(vSource*vec2(size)),ivec2(0),size-1),0).a;
+    if(abs(label*255.0-float((uUnderlayBone+1)*25))>8.0)discard;
+  }
   vec2 delta=vSource-gl_FragCoord.xy*uInvSize;
-  o=vec4(delta/uMapEncoding.y+uMapEncoding.x,uTorsoUnderlay?1.0:0.0,1.0);
+  o=vec4(delta/uMapEncoding.y+uMapEncoding.x,uUnderlayBone>=0?1.0:0.0,1.0);
 }`;
 let pieceProg=null;
 const mainProg = program(VS, FS);
@@ -963,6 +972,7 @@ function setColor(src, w, h, name) {
     dropCut();
     if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
     backgroundPlate=null;cancelBackground();
+    $('#clothesStatus').textContent='';
   }   // 別の画像：前の画像の切り抜きは使わない
   const up = uploadColor(src, w, h);
   if (img) gl.deleteTexture(img.tex);
@@ -2053,20 +2063,25 @@ function keepSoft(r) {
   return r;
 }
 const armControls={armLength:'length',armWidth:'width',armDepth:'depth'};
-const armReady=()=>!!(rig?.parts.body && rig.parts.arms && boneOn(rig,0) && layersOn() &&
-  ((boneOn(rig,2)&&boneOn(rig,3)) || (boneOn(rig,4)&&boneOn(rig,5))));
+const limbSide=upper=>({2:'A',4:'B',6:'legA',8:'legB'})[upper];
+const pairReady=upper=>boneOn(rig,upper) && boneOn(rig,upper+1);
+const armReady=()=>!!(boneOn(rig,0) && layersOn() && (pairReady(2) || pairReady(4)));
+const legReady=()=>layersOn() && (pairReady(6) || pairReady(8));
+const limbMeshOn=()=>((armReady() && rig?.armMesh?.on) || (legReady() && rig?.armMesh?.legs));
 const armConfig=side=>{
   const a=rig?.armMesh?.[side];
   return {length:clamp(a?.length || 100,70,135)/100,width:clamp(a?.width || 100,65,140)/100,depth:clamp(a?.depth || 100,35,135)/100};
 };
 const armRestMode=side=>['front','side','back'].includes(rig?.armMesh?.[side]?.rest) ? rig.armMesh[side].rest : 'auto';
-let armRestBusy=false;
+let armRestBusy=false,clothesBusy=false;
 function syncArmControls(){
-  const ready=armReady(),on=!!rig?.armMesh?.on,back=rig?.armMesh?.direction==='back';
+  const ready=armReady(),on=!!rig?.armMesh?.on,legs=!!rig?.armMesh?.legs,back=rig?.armMesh?.direction==='back';
   $('#armMeshEnabled').checked=on;$('#armMeshEnabled').disabled=!ready;
-  $('#armMeshSettings').hidden=!ready || !on;
-  $('#armMeshHint').textContent=ready ? on?'閲覧画面で前後を選び、手を胸に向かってドラッグします。指を離すと元の姿勢に戻ります。':'有効にすると、閲覧画面で腕の前後を選べます。':'切り抜きと胴体・腕の骨格が必要です。';
-  $('#armDepthControls').hidden=!ready || !on || !S.rigOn || !S.puppetDrag || mode!==0;
+  $('#legMeshEnabled').checked=legs;$('#legMeshEnabled').disabled=!legReady();
+  $('#armMeshSettings').hidden=!limbMeshOn();
+  $('#clothesAI').disabled=!limbMeshOn() || !!backgroundJob || clothesBusy;
+  $('#armMeshHint').textContent=limbMeshOn()?'閲覧画面で前後を選び、手や足をドラッグします。指を離すと元の姿勢に戻ります。':'人物を切り抜き、動かす部位の骨格を合わせてください。';
+  $('#armDepthControls').hidden=!limbMeshOn() || !S.rigOn || !S.puppetDrag || mode!==0;
   for(const [id,active] of [['armFront',!back],['armBack',back]]){
     $('#'+id).classList.toggle('on',active);$('#'+id).setAttribute('aria-pressed',String(active));
   }
@@ -2085,20 +2100,25 @@ $('#armMeshEnabled').onchange=e=>{
   (rig.armMesh ??= {}).on=e.target.checked;
   resetPhys();buildWeights();saveRig();syncArmControls();
 };
+$('#legMeshEnabled').onchange=e=>{
+  if(!legReady())return;
+  (rig.armMesh ??= {}).legs=e.target.checked;
+  resetPhys();buildWeights();saveRig();syncArmControls();
+};
 $('#armMeshSide').onchange=syncArmControls;
 $('#armRestPosition').onchange=e=>{
-  if(!rig?.armMesh?.on)return;
+  if(!limbMeshOn())return;
   (rig.armMesh[$('#armMeshSide').value] ??= {}).rest=e.target.value;
   saveRig();resetPhys();buildWeights();syncArmControls();
 };
 $('#armRestAI').onclick=()=>autoRig(true);
 for(const [id,key] of Object.entries(armControls))$('#'+id).oninput=e=>{
-  if(!rig?.armMesh?.on)return;
+  if(!limbMeshOn())return;
   (rig.armMesh[$('#armMeshSide').value] ??= {})[key]=+e.target.value;
   saveRig();syncArmControls();
 };
 for(const [id,direction] of [['armFront','front'],['armBack','back']])$('#'+id).onclick=()=>{
-  if(!rig?.armMesh?.on)return;
+  if(!limbMeshOn())return;
   rig.armMesh.direction=direction;saveRig();syncArmControls();showUI();
 };
 const MAX_PINS=12;
@@ -2568,8 +2588,20 @@ function rigGeom(r) {
   add(P.shoB, P.elbB, 4, 0.15 * T, 'arms'); add(P.elbB, ext('elbB', 'handB', 0.3), 5, 0.14 * T, 'arms');
   add(P.hipA, P.kneeA, 6, 0.2 * T, 'legs'); add(P.kneeA, ext('kneeA', 'footA', 0.12), 7, 0.17 * T, 'legs');
   add(P.hipB, P.kneeB, 8, 0.2 * T, 'legs'); add(P.kneeB, ext('kneeB', 'footB', 0.12), 9, 0.17 * T, 'legs');
+  const tips=[];
+  for(const [name,bone] of [['handA',3],['handB',5],['footA',7],['footB',9]]){
+    if(!boneOn(r,bone))continue;
+    const length=dist2(P[name],P[BONES[bone].a]);
+    for(const uv of Array.isArray(r.extremities?.[name]) ? r.extremities[name] : []){
+      if(!arrowUV(uv))continue;
+      const B=[uv[0]*asp,uv[1]],distance=dist2(P[name],B);
+      if(distance<.003 || distance>Math.max(.03,length*.65))continue;
+      add(P[name],B,bone,Math.min(T*.105,distance*.7),BONES[bone].part);
+      tips.push({from:r.j[name],to:uv,bone});
+    }
+  }
   const dir = BONES.map((B) => { const a = P[B.a], b = P[B.b], L = dist2(a, b) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; });
-  return { asp, P, T, Hd, segs, dir };
+  return { asp, P, T, Hd, segs, dir, tips };
 }
 // 塗った範囲を格子に落とし、つながった塊ごとに「どこがどれだけ動くか」を作る
 function maskComps(GW, GH, asp) {
@@ -2661,6 +2693,7 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
 function buildWeights() {
   if (rigW?.pieces) { const r=rigW.pieces; gl.deleteFramebuffer(r.fb); if(r.depthBuffer)gl.deleteRenderbuffer(r.depthBuffer);if(r.torsoPatch)gl.deleteTexture(r.torsoPatch);gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
   rigW = null;
+  if(!clothesBusy)$('#clothesStatus').textContent='';
   if (!img || (!rig && !mask && !cut)) return;
   const asp = img.srcW / img.srcH;
   const GW = asp >= 1 ? 128 : Math.max(16, Math.round(128 * asp)), GH = asp >= 1 ? Math.max(16, Math.round(128 / asp)) : 128;
@@ -2776,20 +2809,23 @@ function makeBonePieces(W) {
     ids[i]=b; cost[i]=0; buckets[0].push(i);
   }
   // 骨の中心線から切り抜きの内側をたどって所属を決める。腕と服の間の背景は越えない。
-  function seed(a,b,id) {
+  function seed(a,b,id,p=rig.j[a],q=rig.j[b]) {
     if (!boneOn(rig,id)) return;
-    const p=rig.j[a], q=rig.j[b], steps=Math.max(1,Math.ceil(Math.hypot((p[0]-q[0])*w,(p[1]-q[1])*h)*2));
+    const steps=Math.max(1,Math.ceil(Math.hypot((p[0]-q[0])*w,(p[1]-q[1])*h)*2));
     for (let j=0;j<=steps;j++) {
       const t=j/steps,x=Math.floor((p[0]+t*(q[0]-p[0]))*w),y=Math.floor((p[1]+t*(q[1]-p[1]))*h);
       if(x>=0 && x<w && y>=0 && y<h) visit(y*w+x,id);
     }
   }
   const nearFirst=[0,1,2,3,4,5,6,7,8,9];
-  if(rig.armMesh?.on){
-    const order=nearFirst.map(b=>b>=2 && b<=5 ? (restArmDepth(W,b<4?2:4)[b%2+1]+.08) : b===1?.1:0);
+  if(limbMeshOn()){
+    const order=nearFirst.map(b=>b>=2 ? (restArmDepth(W,b-b%2)[b%2+1]+.08) : b===1?.1:0);
     nearFirst.sort((a,b)=>order[b]-order[a]);
   }
-  for(const i of nearFirst)seed(BONES[i].a,BONES[i].b,i);
+  for(const i of nearFirst){
+    seed(BONES[i].a,BONES[i].b,i);
+    for(const tip of W.g.tips)if(tip.bone===i)seed(null,null,i,tip.from,tip.to);
+  }
   seed('chest','neck',0); seed('neck','shoA',0); seed('neck','shoB',0);
   seed('pelvis','hipA',0); seed('pelvis','hipB',0);
   // 同じ色の服や肌に沿って広げ、触れ合った袖と胴の輪郭をまたぎにくくする。
@@ -2955,35 +2991,67 @@ function torsoAt(W,x,y){
   return cross<(halfShoulders+(halfHips-halfShoulders)*t);
 }
 function restArmDepth(W,upper){
-  const side=upper===2?'A':'B',mode=armRestMode(side);
+  const side=limbSide(upper),mode=armRestMode(side);
   if(mode==='front')return [0,.17,.30];
   if(mode==='back')return [0,-.16,-.28];
   if(mode==='side')return [0,0,0];
   const saved=rig.armRest?.[side];
   if(Array.isArray(saved) && saved.length===3 && saved.every(Number.isFinite))return saved.map(z=>clamp(z,-.65,.65));
+  if(upper>=6)return [0,0,0];
   const P=W.g.P, elbow=P[BONES[upper+1].a], hand=P[BONES[upper+1].b];
   const crosses=torsoAt(W,...hand) || torsoAt(W,(elbow[0]+hand[0])*.5,(elbow[1]+hand[1])*.5);
   return crosses?[0,.10,.23]:[0,0,0];
 }
-function makeTorsoPatch(W,r){
-  const {w,h,ids}=r,N=w*h,weights=new Float32Array(N),values=new Float32Array(N*3);
-  const holes=new Uint8Array(N),pixels=drawToCanvas(img.src,w,h).getContext('2d').getImageData(0,0,w,h).data;
-  let count=0,known=0;
+function clothesZones(W,r){
+  const {w,h,ids}=r,N=w*h,labels=new Uint8Array(N),groups=new Set();
+  const legs=rig.armMesh?.legs && pairReady(6) && pairReady(8);
+  const z=legs?[restArmDepth(W,6),restArmDepth(W,8)]:null;
+  let count=0;
   for(let i=0;i<N;i++){
-    const x=(i%w+.5)*W.asp/w,y=(Math.floor(i/w)+.5)/h;
-    if(!torsoAt(W,x,y))continue;
-    if(ids[i]===0){
-      known++;weights[i]=1;
-      for(let c=0;c<3;c++)values[3*i+c]=pixels[4*i+c];
-    }else if(ids[i]>=2 && ids[i]<=5){
-      holes[i]=1;count++;
+    const bone=ids[i],x=(i%w+.5)*W.asp/w,y=(Math.floor(i/w)+.5)/h;
+    let behind=-1;
+    if(rig.armMesh?.on && bone>=2 && bone<=5 && torsoAt(W,x,y))behind=0;
+    if(legs && bone>=6){
+      const side=bone<8?0:1,other=side?6:8;
+      const current=W.g.segs.find(s=>s.bone===bone);
+      const depthAtPoint=(s,profile)=>{
+        const dx=s.B[0]-s.A[0],dy=s.B[1]-s.A[1],k=(s.bone%2);
+        const t=clamp(((x-s.A[0])*dx+(y-s.A[1])*dy)/Math.max(1e-6,dx*dx+dy*dy),0,1);
+        return (1-t)*profile[k]+t*profile[k+1];
+      };
+      if(current)for(const s of W.g.segs){
+        if(s.bone!==other && s.bone!==other+1)continue;
+        const factor=s.bone%2?.55:.66;
+        if(segDist(x,y,s.A,s.B)<s.r*factor && depthAtPoint(current,z[side])>=depthAtPoint(s,z[1-side])+.025){
+          behind=s.bone;break;
+        }
+      }
     }
+    if(behind>=0){labels[i]=(behind+1)*25;groups.add(behind);count++;}
   }
-  if(!count || known<20)return null;
-  const fill=pushPull(values,weights,w,h,3),data=new Uint8Array(N*4);
+  return {labels,groups,count};
+}
+function makeClothesPatch(W,r){
+  const {w,h,ids}=r,N=w*h;
+  const zones=r.clothesZones ??= clothesZones(W,r);
+  if(!zones.count)return null;
+  const pixels=drawToCanvas(img.src,w,h).getContext('2d').getImageData(0,0,w,h).data;
+  const data=new Uint8Array(pixels),classes=new Set([...zones.groups].map(b=>b>=8?8:b>=6?6:0));
+  const family=b=>b>=8?8:b>=6?6:b;
+  const fills=new Map();
+  for(const key of classes){
+    const weights=new Float32Array(N),values=new Float32Array(N*3);
+    let known=0;
+    for(let i=0;i<N;i++)if(family(ids[i])===key){
+      weights[i]=1;known++;
+      for(let c=0;c<3;c++)values[3*i+c]=pixels[4*i+c];
+    }
+    if(known)fills.set(key,pushPull(values,weights,w,h,3));
+  }
   for(let i=0;i<N;i++){
-    for(let c=0;c<3;c++)data[4*i+c]=clamp(Math.round(fill[3*i+c]),0,255);
-    data[4*i+3]=holes[i]*255;
+    const label=zones.labels[i],fill=label && fills.get(family(label/25-1));
+    if(fill)for(let c=0;c<3;c++)data[4*i+c]=clamp(Math.round(fill[3*i+c]),0,255);
+    data[4*i+3]=fill ? label : 0;
   }
   return rawTex(data,w,h);
 }
@@ -2995,7 +3063,7 @@ function solveArmMesh(W,p,r){
   const rest=[bonePoint(W,upper,base[0]),bonePoint(W,fore,base[1]),bonePoint(W,fore,base[2])];
   rest.forEach((point,i)=>point.push(T*z[i]));
   const [root,elbow,hand]=rest, mix=p.arm.amount;
-  const config=armConfig(upper===2?'A':'B');
+  const config=armConfig(limbSide(upper));
   const length=1+(config.length-1)*mix, width=1+(config.width-1)*mix;
   const spatialLen=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
   const l1=spatialLen(root,elbow)*length, l2=spatialLen(elbow,hand)*length;
@@ -3009,7 +3077,7 @@ function solveArmMesh(W,p,r){
   const parallel=segment.reduce((sum,a,i)=>sum+a*axis[i],0);
   let bend=segment.map((x,i)=>x-parallel*axis[i]);
   let norm=Math.hypot(...bend);
-  if(norm<.0005){const sign=upper===2?1:-1;bend=[-axis[1]*sign,axis[0]*sign,0];norm=Math.hypot(...bend);}
+  if(norm<.0005){const sign=upper%4===2?1:-1;bend=[-axis[1]*sign,axis[0]*sign,0];norm=Math.hypot(...bend);}
   if(norm<1e-6){bend=[0,1,0];norm=1;}
   const line=(d*d+l1*l1-l2*l2)/(2*d), arc=Math.sqrt(Math.max(0,l1*l1-line*line));
   const solved=[root,axis.map((x,i)=>root[i]+line*x+arc*bend[i]/norm),axis.map((x,i)=>root[i]+d*x)];
@@ -3021,8 +3089,11 @@ function solveArmMesh(W,p,r){
     const z=b===0?.14:b===1?.24:b>=2 && b<=5?.22:.06;
     r.meshDepth.set([z,z,b===0?Math.max(.12*T,dist2(P.shoA,P.shoB)*.6):.15*T,b===0?.095:0],b*4);
   }
-  const other=upper===2?4:2, otherZ=restArmDepth(W,other);
-  for(let j=0;j<2;j++)r.meshDepth.set([.16+1.6*otherZ[j],.16+1.6*otherZ[j+1],T*.14,.065],(other+j)*4);
+  const centerDepth=b=>b>=6?.08:.16;
+  for(const other of [2,4,6,8])if(other!==upper){
+    const otherZ=restArmDepth(W,other),z=centerDepth(other);
+    for(let j=0;j<2;j++)r.meshDepth.set([z+1.6*otherZ[j],z+1.6*otherZ[j+1],T*(other>=6?.18:.14),.065],(other+j)*4);
+  }
   for(let j=0;j<2;j++){
     const A=base[j],B=base[j+1],a=solved[j],b=solved[j+1];
     const x=B[0]-A[0],y=B[1]-A[1],len=Math.hypot(x,y),ux=x/len,uy=y/len;
@@ -3031,7 +3102,8 @@ function solveArmMesh(W,p,r){
     const xx=vx/len*ux-nx*uy,xy=vx/len*uy+nx*ux;
     const yx=vy/len*ux-ny*uy,yy=vy/len*uy+ny*ux;
     W.A.set([xx,xy,yx,yy,a[0]-xx*A[0]-xy*A[1],a[1]-yx*A[0]-yy*A[1]],(upper+j)*6);
-    r.meshDepth.set([.16+1.6*a[2]/T,.16+1.6*b[2]/T,T*(j===0?.15:.12),.065*width],(upper+j)*4);
+    const z=centerDepth(upper);
+    r.meshDepth.set([z+1.6*a[2]/T,z+1.6*b[2]/T,T*(upper>=6?.18:j===0?.15:.12),.065*width],(upper+j)*4);
   }
   return true;
 }
@@ -3039,7 +3111,10 @@ function drawBonePieces(W) {
   const r=W.pieces;
   r.base.set(W.A); boneAffines(W); r.valid=true;
   const armMesh=!!(pull?.arm && solveArmMesh(W,pull,r));
-  if(armMesh && r.torsoPatch===undefined)r.torsoPatch=makeTorsoPatch(W,r);
+  if(armMesh && r.torsoPatch===undefined){
+    r.torsoPatch=makeClothesPatch(W,r);
+    restoreClothesPatch(W,r);
+  }
   r.patchActive=!!(armMesh && r.torsoPatch);
   for(let b=0;b<NB;b++){
     const i=b*6,j=b*3,A=W.A,B=r.base;
@@ -3078,9 +3153,11 @@ function drawBonePieces(W) {
   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,layer.tex);gl.uniform1i(u.uMask,2);
   if(r.patchActive){
     gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,r.torsoPatch);gl.uniform1i(u.uTorsoPatchMask,3);
-    gl.uniform1i(u.uTorsoUnderlay,1);gl.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_SHORT,0);
+    for(const b of r.clothesZones.groups){
+      gl.uniform1i(u.uUnderlayBone,b);gl.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_SHORT,0);
+    }
   }
-  gl.uniform1i(u.uTorsoUnderlay,0);
+  gl.uniform1i(u.uUnderlayBone,-1);
   gl.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_SHORT,0); gl.bindVertexArray(vao);
   if(armMesh)gl.disable(gl.DEPTH_TEST);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.activeTexture(gl.TEXTURE0);if(dithering)gl.enable(gl.DITHER);
@@ -3120,8 +3197,8 @@ function makePull(uv, previous=null) {
 function startPull(uv) {
   const previous=pull;
   pull=makePull(uv,previous);
-  if(pull && pull.bone>=2 && pull.bone<=5 && rig.armMesh?.on && armReady()){
-    const upper=pull.bone<4?2:4;
+  if(pull && pull.bone>=2 && (pull.bone<6?rig.armMesh?.on && armReady():rig.armMesh?.legs && legReady())){
+    const upper=pull.bone-pull.bone%2;
     if(boneOn(rig,upper) && boneOn(rig,upper+1) &&
       canRotateForPull(upper) && canRotateForPull(upper+1) &&
       !rigW.pieces.pins.some(pin=>pin.bone===upper || pin.bone===upper+1)){
@@ -3261,7 +3338,7 @@ function stepPull(h) {
   p.extension+=((held?p.extensionGoal:0)-p.extension)*(1-Math.exp(-h/.075));
   let activity=p.extension;
   if(p.arm){
-    const settings=armConfig(p.arm.upper===2?'A':'B');
+    const settings=armConfig(limbSide(p.arm.upper));
     const direction=rig.armMesh?.direction==='back'?-1:1;
     const z=(direction*.48*settings.depth-restArmDepth(rigW,p.arm.upper)[2])*rigW.g.T;
     const goal=held?[...p.drive,z]:[0,0,0],f=1-Math.exp(-h/.065);
@@ -4409,8 +4486,26 @@ function detectArmRest(L,world){
   [L[11].x<=L[12].x?11:12,L[11].x<=L[12].x?12:11].forEach((i,j)=>{
     if(visible(i+2) && visible(i+4))
       rest[j?'B':'A']=[i,i+2,i+4].map(k=>clamp((center-world[k].z)/size,-.65,.65));
+    const hip=i+12;
+    if(visible(hip) && visible(hip+2) && visible(hip+4)){
+      const legCenter=visible(23) && visible(24)?(world[23].z+world[24].z)*.5:center;
+      rest[j?'legB':'legA']=[hip,hip+2,hip+4].map(k=>clamp((legCenter-world[k].z)/size,-.65,.65));
+    }
   });
   return Object.keys(rest).length?rest:null;
+}
+function detectExtremities(L){
+  if(!L?.[11] || !L[12])return null;
+  const result={},leftFirst=L[11].x<=L[12].x;
+  [[17,19,21],[18,20,22],[29,31],[30,32]].forEach((indices,i)=>{
+    const side=(i%2===0)===leftFirst?'A':'B';
+    const points=indices.flatMap(k=>{
+      const p=L[k],uv=[p?.x,p?.y];
+      return p && (p.visibility??1)>=.45 && arrowUV(uv)?[uv]:[];
+    });
+    if(points.length)result[(i<2?'hand':'foot')+side]=points;
+  });
+  return Object.keys(result).length?result:null;
 }
 async function autoRig(restOnly=false) {
   if (!img || armRestBusy) return;
@@ -4428,18 +4523,21 @@ async function autoRig(restOnly=false) {
     const res = pl.detect(cv);
     const L = res?.landmarks?.[0];
     const armRest=detectArmRest(L,res?.worldLandmarks?.[0]);
+    const extremities=detectExtremities(L);
     const P = (i) => (L && L[i] ? [L[i].x, L[i].y, L[i].visibility ?? 1] : null);
     const r = L && restOnly!==true ? rigFromLandmarks({ nose: P(0), eyeL: P(2), eyeR: P(5), earL: P(7), earR: P(8), shoL: P(11), shoR: P(12), elbL: P(13), elbR: P(14),
       wriL: P(15), wriR: P(16), hipL: P(23), hipR: P(24), kneeL: P(25), kneeR: P(26), ankL: P(27), ankR: P(28) }) : null;
     res.close?.();
     if(restOnly===true){
       if(rig!==currentRig || img?.src!==src)return;
-      if(!armRest){toast('腕の奥行きを推定できませんでした。「写真での腕の位置」から指定できます。',4500);return;}
-      rig.armRest={...rig.armRest,...armRest};saveRig();resetPhys();buildWeights();updateUI();
-      toast('今ある骨格の位置を使って、元の腕の奥行きを合わせました。',4000);
+      if(!armRest && !extremities){toast('手足を推定できませんでした。「写真での位置」から指定できます。',4500);return;}
+      if(armRest)rig.armRest={...rig.armRest,...armRest};
+      if(extremities)rig.extremities={...rig.extremities,...extremities};
+      saveRig();resetPhys();buildWeights();updateUI();
+      toast('骨格点を保ったまま、推定できた手足の奥行きや先端を更新しました。',4000);
       return;
     }
-    if (r) { if(armRest)r.armRest=armRest;rig = keepSoft(r); toast('推定しました。ずれている点はドラッグで直せます。', 3500); }
+    if (r) { if(armRest)r.armRest=armRest;if(extremities)r.extremities=extremities;rig = keepSoft(r); toast('推定しました。ずれている点はドラッグで直せます。', 3500); }
     else { rig = keepSoft(templateRig()); toast('人物を見つけられませんでした。\nひな形を置いたので、点をドラッグして合わせてください。', 5000); }
     saveRig(); updateRigBar(); dirty = true;
   } catch (e) {
@@ -4877,6 +4975,7 @@ function syncBackgroundPlate(){
   $('#backgroundUseRow').hidden=!backgroundPlate;
   $('#backgroundUse').checked=!!backgroundPlate?.use;
   $('#panelBackgroundAI').disabled=$('#backgroundAI').disabled=!cut || !!backgroundJob;
+  $('#clothesAI').disabled=!limbMeshOn() || !!backgroundJob || clothesBusy;
 }
 function setBackgroundPlate(d,key,use,signature=null){
   const scale=Math.min(1,2048/Math.max(d.w,d.h));
@@ -4924,7 +5023,7 @@ async function backgroundInput(){
   return {w,h,mask,signature};
 }
 async function backgroundWorker(event){
-  const {model,runtime,compat,w,h,pixels,mask}=event.data;
+  const {model,runtime,compat,w,h,pixels,mask,subject}=event.data;
   let stage='実行環境の起動';
   try{
     let ort;
@@ -4937,16 +5036,16 @@ async function backgroundWorker(event){
     try{cache=await caches.open('nozomi-ai-weights-v1');response=await cache.match(model);}catch{}
     let bytes=response && await response.arrayBuffer();
     if(bytes?.byteLength!==28079181){
-      self.postMessage({status:'背景AIを読み込み中（モデル約28 MB）…'});
+      self.postMessage({status:'補完AIを読み込み中（モデル約28 MB）…'});
       response=await fetch(model,{credentials:'omit',cache:'no-store'});
       if(!response.ok)throw Error('HTTP '+response.status);
       bytes=await response.arrayBuffer();
       if(bytes.byteLength!==28079181)throw Error('モデルの受信が途中で終了しました');
       if(cache){try{await cache.put(model,new Response(bytes));}catch{}}
     }
-    stage='モデルの起動';self.postMessage({status:'背景モデルを起動中…'});
+    stage='モデルの起動';self.postMessage({status:'補完モデルを起動中…'});
     const session=await ort.InferenceSession.create(bytes,{executionProviders:['wasm'],enableCpuMemArena:false,enableMemPattern:false});
-    bytes=null;stage='背景の生成';self.postMessage({status:'人物の後ろの背景を生成中…'});
+    bytes=null;stage=subject+'の生成';self.postMessage({status:subject+'を生成中…'});
     const n=w*h,rgb=new Uint8Array(3*n);
     for(let i=0;i<n;i++)for(let c=0;c<3;c++)rgb[c*n+i]=pixels[i*4+c];
     const output=await session.run({image:new ort.Tensor('uint8',rgb,[1,3,h,w]),mask:new ort.Tensor('uint8',mask,[1,1,h,w])});
@@ -4975,10 +5074,84 @@ function runBackground(input,src,status,compat=false){
       if(data.pixels)resolve(data.pixels);else reject(Error(data.error));
     };
     worker.onerror=e=>{finish();reject(Error(e.message || '実行環境を読み込めませんでした'));};
-    try{worker.postMessage({runtime:compat?backgroundCompat:backgroundRuntime,compat,model:backgroundModel,w,h,mask,pixels},[mask.buffer,pixels.buffer]);}
+    try{worker.postMessage({runtime:compat?backgroundCompat:backgroundRuntime,compat,model:backgroundModel,w,h,mask,pixels,subject:input.subject || '人物の後ろの背景'},[mask.buffer,pixels.buffer]);}
     catch(e){finish();reject(e);}
   });
 }
+async function runLocalInpaint(input,src,status,current){
+  const tabletApple=/iPad/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+  if(tabletApple && est && !estimating){
+    const idle=est;est=null;
+    try{await idle.pipe.dispose?.();}catch{}
+    if(!current())return;
+  }
+  try{return await runBackground(input,src,status,tabletApple);}
+  catch(first){
+    if(!current())return;
+    status((tabletApple?'標準':'互換')+'モードで再試行中…');
+    try{return await runBackground(input,src,status,!tabletApple);}
+    catch(second){throw Error((tabletApple?'互換：':'標準：')+first.message+(tabletApple?' ／ 標準：':' ／ 互換：')+second.message);}
+  }
+}
+async function clothesSignature(r){
+  const bytes=await crypto.subtle.digest('SHA-256',r.clothesZones.labels);
+  return 'clothes1-'+r.w+'x'+r.h+'-'+Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+}
+function installClothesPatch(r,pixels){
+  const data=new Uint8Array(pixels);
+  for(let i=0;i<r.w*r.h;i++)data[4*i+3]=r.clothesZones.labels[i];
+  if(r.torsoPatch)gl.deleteTexture(r.torsoPatch);
+  gl.activeTexture(gl.TEXTURE0);
+  r.torsoPatch=rawTex(data,r.w,r.h);r.clothesAI=true;dirty=true;
+}
+async function restoreClothesPatch(W,r){
+  if(!r.clothesZones?.count || r.clothesAI)return;
+  const key=imgKey;
+  try{
+    const stored=await readBackground('clothes-ai:'+key);
+    if(!stored || rigW!==W || imgKey!==key || stored.signature!==await clothesSignature(r))return;
+    const {src}=await decodeFile(stored.blob);
+    if(rigW!==W || imgKey!==key || r.clothesAI)return;
+    const pixels=drawToCanvas(src,r.w,r.h).getContext('2d').getImageData(0,0,r.w,r.h).data;
+    installClothesPatch(r,pixels);
+    if(!clothesBusy)$('#clothesStatus').textContent='保存済みの服のAI補完を使用中';
+  }catch(error){console.warn('服の補完の読み込み',error);}
+}
+async function generateClothesPatch(){
+  if(clothesBusy || backgroundJob || !rigW || !limbMeshOn())return;
+  const W=rigW,src=img.src,key=imgKey,read=backgroundRead;
+  const r=W.pieces ??= makeBonePieces(W);
+  r.clothesZones ??= clothesZones(W,r);
+  if(!r.clothesZones.count){
+    $('#clothesStatus').textContent='手足で隠れている範囲が見つかりません。骨格と「写真での位置」を確認してください。';
+    return;
+  }
+  const current=()=>img?.src===src && imgKey===key && rigW===W && read===backgroundRead;
+  const status=t=>{if(current())$('#clothesStatus').textContent=t;};
+  clothesBusy=true;syncBackgroundPlate();
+  try{
+    const signature=await clothesSignature(r);
+    if(!current() || backgroundJob)return;
+    const {w,h}=r;
+    const grown=dilate(r.clothesZones.labels,w,h,2);
+    const mask=Uint8Array.from(grown,n=>n?0:255);
+    status('服の補完を準備中…');
+    const pixels=await runLocalInpaint({w,h,mask,subject:'隠れた服'},src,status,current);
+    if(!current() || !pixels)return;
+    const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+    canvas.getContext('2d').putImageData(new ImageData(pixels,w,h),0,0);
+    installClothesPatch(r,pixels);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    if(!current())return;
+    try{
+      if(!blob)throw Error('画像を保存できませんでした');
+      await writeBackground('clothes-ai:'+key,{signature,blob});
+      status('服のAI補完をこの端末に保存しました');
+    }catch{status('AI補完を表示中。端末に保存できませんでした。');}
+  }catch(error){status('服のAI補完に失敗しました。'+error.message);}
+  finally{clothesBusy=false;syncBackgroundPlate();}
+}
+$('#clothesAI').onclick=generateClothesPatch;
 async function restoreBackgroundPlate(key,src,explicit=false){
   cancelBackground();
   const read=backgroundRead;
@@ -5010,20 +5183,7 @@ async function restoreBackgroundPlate(key,src,explicit=false){
     }else{
       if(!explicit && (!S.autoBackground || !use || backgroundPreference(key,'paused')==='on'))return;
       status('背景AIを準備中…');toast('人物の後ろの背景を補完します。閲覧は続けられます。');
-      const tabletApple=/iPad/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
-      if(tabletApple && est && !estimating){
-        const idle=est;est=null;
-        try{await idle.pipe.dispose?.();}catch{}
-        if(!current())return;
-      }
-      let pixels;
-      try{pixels=await runBackground(input,src,status,tabletApple);}
-      catch(first){
-        if(!current())return;
-        status((tabletApple?'標準':'互換')+'モードで背景補完を再試行中…');
-        try{pixels=await runBackground(input,src,status,!tabletApple);}
-        catch(second){throw Error((tabletApple?'互換：':'標準：')+first.message+(tabletApple?' ／ 標準：':' ／ 互換：')+second.message);}
-      }
+      const pixels=await runLocalInpaint(input,src,status,current);
       if(!current())return;
       const cv=document.createElement('canvas');cv.width=input.w;cv.height=input.h;
       cv.getContext('2d').putImageData(new ImageData(pixels,input.w,input.h),0,0);
@@ -5348,8 +5508,8 @@ $('#bar').addEventListener('pointerdown', showUI);
 
 // 作品棚。元画像とサムネイルは既存の端末内データベースにだけ保存する。
 const workLocal=[RKEY,MKEY,CKEY,EYE_KEY,'nozoki.setup.','nozoki.bg.source.','nozoki.bg.use.','nozoki.bg.paused.'];
-const workSlots=['','background:','background-ai:','original:','work:'];
-const workLabels=['深度','読み込んだ背景','AI背景','元画像の端末内コピー','サムネイル'];
+const workSlots=['','background:','background-ai:','clothes-ai:','original:','work:'];
+const workLabels=['深度','読み込んだ背景','AI背景','服のAI補完','元画像の端末内コピー','サムネイル'];
 const workPattern=/^(?:\d+x\d+:[a-f0-9]+(?:-[a-f0-9]{64})?|sample-(?:char|landscape))$/;
 const shelf={items:[],urls:[],selected:new Set(),selecting:false,archived:false,review:null,link:null,serial:0};
 async function workDB(action,write=false){
@@ -5429,7 +5589,7 @@ async function showShelf(){
   const keys=await workDB(store=>store.getAllKeys()), ids=new Set();
   if(shelf.archived){for(const k of keys)if(String(k).startsWith('reserve:'))ids.add(k);}
   else{
-    for(const k of keys){const id=String(k).replace(/^(?:work|original|background-ai|background):/,'');if(workPattern.test(id))ids.add(id);}
+    for(const k of keys){const id=String(k).replace(/^(?:work|original|background-ai|background|clothes-ai):/,'');if(workPattern.test(id))ids.add(id);}
     for(const k of Object.keys(localStorage)){
       const p=workLocal.find(p=>k.startsWith(p));if(p && workPattern.test(k.slice(p.length)))ids.add(k.slice(p.length));
       if(k==='nozoki.sampleHead')ids.add('sample-char');
@@ -5456,6 +5616,7 @@ async function showShelf(){
       const cutSaved=localStorage.getItem(CKEY+item.key);
       if(cutSaved && cutSaved!=='none')tags.push('切り抜き');
       if(keys.includes('background-ai:'+item.key))tags.push('AI背景');
+      if(keys.includes('clothes-ai:'+item.key))tags.push('服のAI補完');
       if(tags.length){const note=document.createElement('small');note.style.display='block';note.textContent=tags.join(' · ');card.append(note);}
     }
     if(!shelf.selecting)card.append(shelf.archived?shelfButton('戻す',()=>restoreReserve(item)):shelfButton('編集',()=>playWork(item,true)));
@@ -5516,7 +5677,7 @@ async function applyShelf(archive){
       if(depth)gl.deleteTexture(depth.tex);
       gl.deleteTexture(img.tex);
       img=null;depth=null;imgKey='';motionReady=null;backgroundPlate=null;
-      mask=rig=rigW=anim=null;maskUndo=[];setup.src=null;closeSetup();resetPhys();
+      mask=rig=anim=null;buildWeights();maskUndo=[];setup.src=null;closeSetup();resetPhys();
       $('#start').hidden=false;$('#bar').hidden=true;updateUI();
     }
     leaveReview();await showShelf();
