@@ -125,7 +125,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.20</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.21</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -210,6 +210,7 @@
     <label class="grp"><input type="checkbox" id="arrowPlay" checked>閲覧中に再生</label>
   </div>
   <div class="row" id="headTools" hidden>
+    <button class="btn" id="headAuto">AIで頭部マップを合わせる</button>
     <label class="grp">編集する点<select id="headPointMode"><option value="outline">頭の輪郭</option><option value="face">目・鼻・耳・口</option></select></label>
     <button class="btn" id="headTemplate">骨格から頭の範囲を作る</button>
     <label class="grp">境目のぼかし<input type="range" id="headFeather" min="10" max="85" value="32"><output></output></label>
@@ -259,6 +260,8 @@
   </div>
   <div class="row" id="cutTools" hidden>
     <button class="btn" id="btnCutAI">AIで人物を切り抜く</button>
+    <span class="seg" aria-label="タップで輪郭を補正"><button class="btn" data-cmat="keepAI">ここは人物</button><button class="btn" data-cmat="dropAI">ここは背景</button></span>
+    <label class="grp" id="cutTapRange" hidden>補正範囲<select id="cutTapSize"><option value=".12">狭い</option><option value=".24" selected>標準</option><option value=".4">広い</option></select></label>
     <button class="btn" id="btnCutAuto">深度から自動</button>
     <span class="grp">境目の深さ<button class="btn" data-step="cutThr" data-delta="-1" aria-label="境目の深さを0.01減らす">−</button><input type="range" id="cutThr" min="0.02" max="0.98" step="0.01" value="0.5"><button class="btn" data-step="cutThr" data-delta="1" aria-label="境目の深さを0.01増やす">＋</button><output id="cutThrOut"></output></span>
     <span class="seg" id="cutMat"><button class="btn" data-cmat="add">足す</button><button class="btn" data-cmat="sub">削る</button><button class="btn" data-cmat="magic">マジック消しゴム</button></span>
@@ -366,11 +369,12 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.20';
+const VERSION = '0.9.21';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
 const CUT_MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite';
+const TAP_CUT_MODEL = 'https://huggingface.co/litert-community/MediaPipe-InteractiveSegmenter-MagicTouch/resolve/61de3ef0dcf18e1ad21636bb206439dff5cf516d/interactive_segmentation.task';
 const EYE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task';
 const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
 
@@ -1686,8 +1690,8 @@ canvas.addEventListener('pointerdown', (e) => {
     if(editMode==='arrows' && !arrowPreviewing && !dragImage && startArrow(e.clientX,e.clientY))return;
     if(editMode==='head' && !dragImage && startWire(e.clientX,e.clientY))return;
     if ((editMode === 'eyes' || editMode === 'mouth') && !dragImage && beginEyePoint(e.clientX,e.clientY)) return;
-    if (editMode==='cut' && brush.cmat==='magic' && !dragImage) {
-      g={type:'magic',x:e.clientX,y:e.clientY};return;
+    if (editMode==='cut' && (brush.cmat==='magic' || cutTapMode()) && !dragImage) {
+      g={type:'cutTap',mode:brush.cmat,x:e.clientX,y:e.clientY};return;
     }
     if ((editMode === 'paint' || editMode === 'cut') && !dragImage) { startPaint(e.clientX, e.clientY); return; }
     const n = editMode === 'bone' ? hitJoint(e.clientX, e.clientY, e.pointerType) : null;
@@ -1761,8 +1765,10 @@ function pointerEnd(e) {
     [view.ax,view.ay] = center;
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
-  if (g?.type==='magic' && e.type==='pointerup' && !ptrs.size && Math.hypot(e.clientX-g.x,e.clientY-g.y)<=10)
-    eraseSimilarCut(e.clientX,e.clientY);
+  if (g?.type==='cutTap' && e.type==='pointerup' && !ptrs.size && Math.hypot(e.clientX-g.x,e.clientY-g.y)<=10){
+    if(g.mode==='magic')eraseSimilarCut(e.clientX,e.clientY);
+    else correctCutAt(e.clientX,e.clientY,g.mode==='keepAI');
+  }
   if(g?.type==='arrow' && e.type==='pointerup')finishArrow(e.clientX,e.clientY);
   if(g?.type==='wire')persistHead();
   if (g?.type === 'joint') saveRig();
@@ -3441,7 +3447,7 @@ async function detectPhotoEyes(scene,target = 'eyes') {
     if (p) {
       const contour = ([u,l]) => ({ upper:u.map(i => p[i]?.slice(0,2)), lower:l.map(i => p[i]?.slice(0,2)) });
       const maps = EYE_LOOPS.map(contour);
-      if (target !== 'mouth') {
+      if (target === 'eyes' || target === 'missing') {
         for (let i=0;i<2;i++) if ((target === 'eyes' || !scene.handles[i].some(Boolean)) && validEyeMap(maps[i]) && photoEyeFrame(maps[i],scene)) {
           scene.maps[i] = maps[i]; scene.handles[i] = eyeHandles(maps[i]);
         }
@@ -3453,16 +3459,24 @@ async function detectPhotoEyes(scene,target = 'eyes') {
           scene.mouthMap = m; scene.mouthHandles = eyeHandles(m); rebuildMouth(scene);
         }
       }
-      if (!scene.headTex) {
+      if (target==='head' || !scene.headTex) {
         const head = makeHeadMap(p,scene);
-        if (head) installHeadMap(scene,head);
+        if (head) {
+          if(target==='head' && scene.head){
+            head.feather=scene.head.feather;
+            head.height=scene.head.height;
+          }
+          installHeadMap(scene,head);
+          if(target==='head')toast('顔の輪郭と奥行きから頭部マップを合わせました。',3500);
+        } else if(target==='head')toast('頭部マップを作れませんでした。顔が大きく写った写真でお試しください。',4500);
       }
       if (scene.texture || scene.mouthTex || scene.headTex) savePhotoEyes(scene);
-    }
+    }else if(target==='head')toast('顔を検出できませんでした。頭の範囲を手動で合わせてください。',4500);
     if (!scene.texture) scene.status = '目が見つかりません。点を手動で置けます。';
   } catch (e) {
     console.warn(e);
     scene.status = 'モデルを読み込めませんでした。手動で調整できます。';
+    if(target==='head')toast(scene.status,4500);
   } finally {
     scene.detecting = false; updateEyeTools(); if(editMode==='head')updateRigBar();
   }
@@ -3732,6 +3746,7 @@ function updateEyeTools() {
   $('#btnMouthPreview').classList.toggle('on',previewMouth);
   $('#btnEyeAuto').textContent = mouth ? '口を自動検出' : '目を自動検出';
   $('#btnEyeAuto').disabled = !s || s.detecting;
+  $('#headAuto').disabled = !s || s.detecting;
   $('#btnSeedFace').textContent=s?.handles.some(h=>h.some(Boolean)) || s?.mouthHandles.some(Boolean) ? '頭に合わせて両目・口を置き直す' : '頭の骨格から両目・口を一括配置';
   $('#btnPlaceEye').classList.toggle('on',placingEyePoint);
   $('#btnPlaceEye').setAttribute('aria-pressed',String(placingEyePoint));
@@ -4311,6 +4326,93 @@ function eraseSimilarCut(x,y){
   pushUndo(paintTarget());ctx.putImageData(mask,0,0);
   saveCutSoon();updateRigBar();dirty=true;
 }
+const cutTapMode=()=>brush.cmat==='keepAI' || brush.cmat==='dropAI';
+let tapSegmenter=null;
+function closeTapSegmenter(){
+  if(tapSegmenter){tapSegmenter.close();tapSegmenter=null;}
+}
+async function correctCutAt(x,y,person){
+  if(detectingCut || !rigEdit || editMode!=='cut')return;
+  if(!cut || canvasEmpty(cut)){toast('先にAIか深度で人物を切り抜いてください。');return;}
+  const [u,v]=screenToUV(x,y,effCenter(),view.zoom);
+  if(u<0 || u>=1 || v<0 || v>=1)return;
+  const src=img.src,target=cut,revision=cutRevision;
+  const current=()=>rigEdit && editMode==='cut' && img?.src===src && cut===target && cutRevision===revision;
+  clearTimeout(cutThrTimer);cutThrDrag=false;
+  detectingCut=true;busy('タップした場所の輪郭を調べるAIを準備中…');
+  try{
+    if(!tapSegmenter){
+      const mp=await import(`${MP_URL}/vision_bundle.mjs`);
+      const files=await mp.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+      tapSegmenter=await mp.InteractiveSegmenter.createFromOptions(files,{
+        baseOptions:{modelAssetPath:TAP_CUT_MODEL,delegate:'CPU'},
+      });
+    }
+    if(!current())return;
+    busyText('タップした所の境界を補正中…');
+    await new Promise(r=>setTimeout(r,30));
+    if(!current())return;
+    if(applyTapCorrection(tapSegmenter,target,src,u,v,person,Number($('#cutTapSize').value))){
+      saveCutSoon();updateRigBar();dirty=true;
+    }else toast('この点の境界を補正できませんでした。領域の少し内側をタップするか、補正範囲を変えてください。',4500);
+  }catch(error){
+    console.warn('タップ補正',error);
+    closeTapSegmenter();
+    if(current())toast('タップ補正に失敗しました。\n'+String(error.message||error).slice(0,150),5500);
+  }finally{
+    if(!rigEdit || editMode!=='cut' || img?.src!==src)closeTapSegmenter();
+    detectingCut=false;unbusy();
+  }
+}
+function applyTapCorrection(model,target,src,u,v,person,size){
+  const {w,h,ctx}=target;
+  const px=Math.floor(u*w),py=Math.floor(v*h);
+  // タップ付近を元画像から切り出し、細い指や髪を大きく見せて推定する。
+  const side=Math.max(1,Math.round(Math.max(w,h)*size));
+  const W=Math.min(w,side),H=Math.min(h,side);
+  const left=clamp(px-Math.floor(W/2),0,w-W),top=clamp(py-Math.floor(H/2),0,h-H);
+  const sx=px-left,sy=py-top;
+  const imgW=img.srcW,imgH=img.srcH;
+  const input=document.createElement('canvas');input.width=W;input.height=H;
+  input.getContext('2d').drawImage(src,left/w*imgW,top/h*imgH,W/w*imgW,H/h*imgH,0,0,W,H);
+  const result=ctx.getImageData(left,top,W,H),alpha=result.data;
+  const stroke=(x,y,mode)=>({brushMode:mode,point:[{x:(x+.5)/W,y:(y+.5)/H}],isCompleted:true});
+  // タップした側を選び、離れた場所の既存マスクを反対側の目印として使う。
+  const strokes=[stroke(sx,sy,1)];
+  for(const j of [.12,.88])for(const i of [.12,.88]){
+    const x=Math.floor(i*W),y=Math.floor(j*H),a=alpha[(y*W+x)*4+3];
+    if(Math.hypot(x-sx,y-sy)>side*.26 && (person?a<8:a>247))strokes.push(stroke(x,y,2));
+  }
+  model.setImage(input);
+  const prediction=model.segment(strokes);
+  let values,mw,mh;
+  try{values=prediction.getAsFloat32Array().slice();mw=prediction.width;mh=prediction.height;}
+  finally{prediction.close();}
+  const strength=new Uint8Array(W*H),seen=new Uint8Array(W*H),queue=new Int32Array(W*H);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const p=bilin(values,mw,mh,1,0,(x+.5)*mw/W-.5,(y+.5)*mh/H-.5);
+    const radius=Math.hypot(x-sx,y-sy)/side;
+    const taper=1-smoothstep(.25,.49,radius);
+    strength[y*W+x]=Math.round(255*smoothstep(.36,.65,p)*taper);
+  }
+  let count=0,changed=false;
+  function visit(i){
+    if(seen[i] || !strength[i])return;
+    seen[i]=1;queue[count++]=i;
+  }
+  visit(sy*W+sx);
+  for(let j=0;j<count;j++){
+    const i=queue[j],x=i%W,n=i*4;
+    const a=person?Math.max(alpha[n+3],strength[i]):Math.min(alpha[n+3],255-strength[i]);
+    if(a!==alpha[n+3]){alpha[n]=alpha[n+1]=alpha[n+2]=255;alpha[n+3]=a;changed=true;}
+    if(x)visit(i-1);
+    if(x<W-1)visit(i+1);
+    if(i>=W)visit(i-W);
+    if(i<W*(H-1))visit(i+W);
+  }
+  if(changed){pushUndo(paintTarget());ctx.putImageData(result,left,top);}
+  return changed;
+}
 // 深度から切り抜きを作り直す（undo：取り消せるよう、今の切り抜きを残す）
 function applyAutoCut(thr, undo) {
   if (!depth) { toast('深度マップがないので自動では作れません。\nブラシで人物を塗ってください。', 4000); return; }
@@ -4350,7 +4452,7 @@ function drawOverlay() {
     if (rig && !(pinEditing && editMode==='bone'))drawSkeleton(paint || cutM ? 0.3 : 1,!paint && !cutM);
     if(rig && editMode==='bone')drawAnchors();
   }
-  if ((paint || (cutM && brush.cmat!=='magic')) && cursor) {
+  if ((paint || (cutM && brush.cmat!=='magic' && !cutTapMode())) && cursor) {
     ovx.beginPath(); ovx.arc(cursor.x, cursor.y, brush.size / 2, 0, Math.PI * 2);
     ovx.lineWidth = 3.5; ovx.strokeStyle = 'rgba(0,0,0,.6)'; ovx.stroke();
     ovx.lineWidth = 1.5; ovx.strokeStyle = cutM ? (brush.cmat === 'sub' ? '#14da53' : '#ffffff') : brush.mat === 'erase' ? '#ffffff' : MAT_COLOR[brush.mat]; ovx.stroke();
@@ -4423,14 +4525,16 @@ function updateRigBar() {
   }
   $('#rigHint').textContent = editMode==='arrows' ? (rig && cut ? (arrowPreviewing ? '再生中に動点を選び、速さや開始の遅れを調整できます。動き出す順番は「先頭から再生」で確認できます。' : '人物の上で矢印を引くか、始点と終点をタップします。「プレビュー再生」で動きを見ながら調整できます。') : '動点を作るには、人物に骨格を置いて切り抜いてください。') : editMode==='head' ? (headScene()?.head ? $('#headPointMode').value==='face' ? '金色の点を両目の中心・鼻先・両耳の付け根・口の中心に合わせます。左右は画面上の向きです。' : '白い中央の点で移動、白い四隅で拡縮、水色の点で額・頬・あごを個別に合わせます。「頭の傾き」で軸を調整します。' : '自動検出を待つか、範囲を作って顔の位置に合わせてください。') : editMode === 'mouth' ? '頭の骨格から両目と口を一括配置できます。点をドラッグし、「口の動きを確認」で確かめます。'
     : editMode === 'eyes' ? '頭の骨格から両目と口を一括配置できます。ピンチで拡大し、ずれた点をドラッグします。'
-    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? (brush.cmat==='magic'?HINT.magic:HINT.cut) : rig && pinEditing ? '人物の上をタップしてピンを置き、ドラッグして位置を調整します。既存のピンをタップすると固定方法を変更できます。' : rig ? HINT.bone : HINT.bone0;
+    : editMode === 'paint' ? HINT.paint : editMode === 'cut' ? (cutTapMode()?'欠けた髪や指、または残った背景の少し内側をタップします。補正範囲を選べます。':brush.cmat==='magic'?HINT.magic:HINT.cut) : rig && pinEditing ? '人物の上をタップしてピンを置き、ドラッグして位置を調整します。既存のピンをタップすると固定方法を変更できます。' : rig ? HINT.bone : HINT.bone0;
+  $('#cutTapRange').hidden=!cutTapMode();
   $('#cutMagicRange').hidden=brush.cmat!=='magic';
-  $('#cutBrushWidth').hidden=brush.cmat==='magic';
+  $('#cutBrushWidth').hidden=brush.cmat==='magic' || cutTapMode();
+  $('#headAuto').hidden=!photoEyeScene;
   syncBackgroundPlate();
   $('#btnUndo').disabled = !maskUndo.length; $('#btnCutUndo').disabled = !cutUndo.length;
   $('#btnCutAuto').classList.toggle('disabled', !depth); $('#cutThr').disabled = !depth; syncFine('cutThr');
 }
-function setEditMode(m) { if(m!=='arrows' && arrowPreviewing)setArrowPreview(false); arrowPending=null; editMode = m; cursor = null; placingEyePoint = previewMouth = false; updateRigBar(); dirty = true; }
+function setEditMode(m) { if(m!=='arrows' && arrowPreviewing)setArrowPreview(false); if(m!=='cut' && !detectingCut)closeTapSegmenter();arrowPending=null; editMode = m; cursor = null; placingEyePoint = previewMouth = false; updateRigBar(); dirty = true; }
 // 編集用の表示：画像全体が下の操作パネルより上に、まわりに余白をとって収まるように縮める
 function editFit() {
   const r = $('#rigbar').getBoundingClientRect(), top = 14 + ($('#safeProbe').offsetHeight || 0), bottom = (r.height ? r.top : SH) - 14;
@@ -4449,6 +4553,7 @@ function openRigEdit() {
 }
 function endRigEdit(apply = true) {
   if (!rigEdit) return;
+  if(!detectingCut)closeTapSegmenter();
   if (g?.type === 'eye' && apply) commitEyePoint();
   if(g?.type==='arrow' || g?.type==='wire' || g?.type==='anchor')g=null;
   arrowPending=null;arrowPreviewing=false;
@@ -4894,9 +4999,10 @@ $('#btnUndo').addEventListener('click', () => undoPaint(paintTarget()));
 $('#btnClearMask').addEventListener('click', () => clearPaint(paintTarget()));
 $('#btnCutUndo').addEventListener('click', () => undoPaint(paintTarget()));
 $('#btnCutClear').addEventListener('click', () => clearPaint(paintTarget()));
-$('#cutMat').addEventListener('click', (e) => { const m = e.target.closest('[data-cmat]')?.dataset.cmat; if (m) { brush.cmat = m; updateRigBar(); } });
+$('#cutTools').addEventListener('click', (e) => { const m = e.target.closest('[data-cmat]')?.dataset.cmat; if (m) { brush.cmat = m; updateRigBar(); } });
 $('#btnCutAuto').addEventListener('click', () => applyAutoCut(null, true));
 $('#btnCutAI').addEventListener('click',applyAICut);
+$('#headAuto').addEventListener('click',()=>detectPhotoEyes(photoEyeScene,'head'));
 let cutThrTimer = 0, cutThrDrag = false;
 $('#cutThr').addEventListener('input', (e) => {   // 境目の深さ：動かしている間に切り抜きを作り直す
   const v = +e.target.value; $('#cutThrOut').textContent = v.toFixed(2);
