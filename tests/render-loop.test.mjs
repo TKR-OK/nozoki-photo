@@ -13,7 +13,7 @@ const code = block('let anim = null;', 'function hudText()') + block('function c
 function fixture() {
   const stub = `
   let now=0, seq=0, dirty=false, img={}, rigEdit=false, drawsGL=0, overlays=0, rigSteps=0, dts=[], timeouts=0;
-  let focalPicking=false,tapTimer=null,lastTap={t:0};
+  let layerDemo=null;function endLayerDemo(){}let focalPicking=false,tapTimer=null,lastTap={t:0};
   const ptrs=new Map();const view={zoom:1,ax:.5,ay:.5}, look={x:0,y:0};let lookSrc='なし';
   const motion={acc:[1,2],w:[0,0,1]}, phys={lv:[9,8],lastLook:[9,8],roll0:.5};
   const fX={x:15,dx:3,filter(x){this.x=x;return x}},fY={...fX};
