@@ -127,7 +127,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.25</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.26</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -288,6 +288,7 @@
   <button class="btn" id="panelBackgroundAI" disabled>AIで背景を補完</button>
 
   <h3>見え方</h3>
+  <label class="grp">鑑賞モード <select data-k="viewStyle"><option value="live">動く写真（従来）</option><option value="window">自然な窓（被写体は静止）</option></select></label>
   <div class="field"><div class="lab"><span>立体感（手前と奥のずれ）</span><output></output></div>
     <input type="range" data-k="parallax" min="0" max="3" step="0.05"></div>
   <div class="field"><div class="lab"><span>見渡す距離（拡大時）</span><output></output></div>
@@ -297,6 +298,8 @@
   <div class="field"><div class="lab"><span>傾きの範囲</span><output></output></div>
     <input type="range" data-k="range" min="5" max="40" step="1" data-fmt="°"></div>
   <label class="chk"><input type="checkbox" data-k="focalAuto">焦点を自動で合わせる（画面中央）</label>
+  <button class="btn" id="btnFocusPick" disabled>ここを基準に見る</button>
+  <button class="btn" id="btnFocusClear" hidden>基準を解除</button>
   <div class="field"><div class="lab"><span>焦点の奥行き（0=奥, 1=手前）</span><output></output></div>
     <div class="fine"><button class="btn" data-step="focalRange" data-delta="-1" aria-label="焦点を0.01減らす">−</button>
       <input type="range" data-k="focal" min="0" max="1" step="0.01" id="focalRange">
@@ -387,7 +390,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.25';
+const VERSION = '0.9.26';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -406,7 +409,7 @@ $('#ver').textContent = `Nozomi-photo 試作 v${VERSION}`;
 // 設定
 // ======================================================================
 const DEFAULTS = {
-  parallax: 1.0, pan: 1.2, perspective: 1.5, range: 15, focalAuto: true, focal: 0.6,
+  parallax: 1.0, pan: 1.2, perspective: 1.5, range: 15, focalAuto: true, focal: 0.6, viewStyle: 'live',
   autoCenter: true, invX: false, invY: false, panInv: true, panDirectionVersion: 1,
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false, autoBackground: true,
@@ -450,7 +453,12 @@ function onSettingChanged(k) {
   if (k === 'renderScale') resize();
   if (k === 'maxSide' && img) setColor(img.src, img.srcW, img.srcH, img.name);
   if (k === 'estBackend' && est) { try { est.pipe.dispose?.(); } catch {} est = null; }
-  if (k === 'focalAuto' || k === 'focal' || k === 'depthInvert') syncFocalControls();
+  if (k === 'focalAuto' || k === 'focal' || k === 'depthInvert') {
+    if (k === 'depthInvert' && focalLock !== null) focalLock = 1 - focalLock;
+    else if (k !== 'depthInvert') clearFocalLock();
+    syncFocalControls();
+  }
+  if (k === 'viewStyle') resetPhys();
   if (k === 'orient') { orient.until = performance.now() + 3000; refreshOrient(); }
   if (k === 'rigOn' || k === 'cutOn') { resetPhys(); updateUI(); }
   if (k === 'shadowBlur') { clearTimeout(onSettingChanged.t); onSettingChanged.t = setTimeout(reshade, 80); }
@@ -970,6 +978,7 @@ let dirty = true;
 function setColor(src, w, h, name) {
   if (!img || img.src !== src) {
     if (rigEdit) endRigEdit(true);
+    clearFocalLock();
     if (maskTimer) saveMask(); if (cutTimer) saveCut();
     dropCut();
     if(backgroundPlate)gl.deleteTexture(backgroundPlate.tex);
@@ -982,6 +991,7 @@ function setColor(src, w, h, name) {
   dirty = true; updateUI();
 }
 function setDepth(src, w, h, label) {
+  clearFocalLock();
   const tex = makeTex(src, { raw: true });
   const k = Math.min(1, 256 / Math.max(w, h));
   const sw = Math.max(1, Math.round(w * k)), sh = Math.max(1, Math.round(h * k));
@@ -996,7 +1006,7 @@ function setDepth(src, w, h, label) {
   if (cut) buildLayers();   // 背景の奥行きを作り直す
   dirty = true; updateUI();
 }
-function clearDepth() { if (depth) gl.deleteTexture(depth.tex); depth = null; if (cut) buildLayers(); dirty = true; updateUI(); }
+function clearDepth() { if (depth) gl.deleteTexture(depth.tex); depth = null; clearFocalLock(); if (cut) buildLayers(); dirty = true; updateUI(); }
 function depthRange() {
   if (!depth) return [0, 1];
   // 縮小した深度画像では毛先などの細い前景の最大値が平均化される。描画する層の実測範囲も含める。
@@ -1386,21 +1396,30 @@ let heldLook = null, viewGestureChanged = false;
 let gazeOrigin = { x: 0, y: 0 };
 function gazeDirection(z, relative) {
   if (rigEdit || z <= 1.02) return [0, 0];
-  const src = relative && heldLook ? heldLook : look;
+  const src = heldLook && (relative || naturalView()) ? heldLook : look;
   const origin = relative ? gazeOrigin : {x:0,y:0};
   const gain = smoothstep(1.02, 1.6, z) * (S.panInv ? -1 : 1) * (lookSrc === 'マウス' ? -1 : 1);
   return [clamp((src.x-origin.x)/S.range,-1,1)*gain, -clamp((src.y-origin.y)/S.range,-1,1)*gain];
 }
+const naturalView = () => !rigEdit && S.viewStyle === 'window';
 function gazeSkew(z) {
   const [x,y] = gazeDirection(z,false);
   const gain = 0.15 * S.perspective;
-  return [gain*x,gain*y];
+  // 斜めでも中心付近の拡大率は約1.10倍まで。描画と指の座標は同じ計算を使う。
+  const limit = naturalView() ? Math.min(gain, 0.09 / Math.max(1e-6, Math.abs(x)+Math.abs(y))) : gain;
+  return [limit*x,limit*y];
 }
-function panOffset(z) {
+function panCenterAxis(base, span, direction) {
+  if (span >= 1) return 0.5;
+  const lo = span / 2, hi = 1 - lo, center = clamp(base, lo, hi);
+  const t = clamp(direction * S.pan / DEFAULTS.pan, -1, 1);
+  return center + t * (t < 0 ? center - lo : hi - center);
+}
+function effCenter(z = view.zoom) {
+  if (rigEdit) return clampCenter(view.ax, view.ay, z);
   const s = scaleAt(z), [x,y] = gazeDirection(z,true);
-  return [S.pan*x*Math.max(0,1-SW/(s*img.w)),S.pan*y*Math.max(0,1-SH/(s*img.h))];
+  return [panCenterAxis(view.ax, SW/(s*img.w), x), panCenterAxis(view.ay, SH/(s*img.h), y)];
 }
-function effCenter(z = view.zoom) { const p = panOffset(z); return clampCenter(view.ax + p[0], view.ay + p[1], z); }
 function screenToUV(x, y, c, z) {
   const s = scaleAt(z), [gx,gy] = gazeSkew(z);
   const k = (1-Math.abs(gx)-Math.abs(gy))/(1-(2*x/SW-1)*gx-(2*y/SH-1)*gy);
@@ -1408,10 +1427,10 @@ function screenToUV(x, y, c, z) {
 }
 // 画像上の点uvを画面上の(x, y)に置くよう、ズームzでの基準位置を決める
 function placeUV(uv, x, y, z) {
-  const offset = screenToUV(x,y,[0,0],z), p = panOffset(z);
+  // 移動入力の開始時に傾きの基準を合わせているため、ここでは直接中心を置く。
+  const offset = screenToUV(x,y,[0,0],z);
   view.zoom = z;
-  const c = clampCenter(uv[0]-offset[0],uv[1]-offset[1],z);
-  view.ax=c[0]-p[0]; view.ay=c[1]-p[1];
+  [view.ax,view.ay] = clampCenter(uv[0]-offset[0],uv[1]-offset[1],z);
   dirty = true;
 }
 function resetView() { view.zoom = 1; view.ax = 0.5; view.ay = 0.5; anim = null; recenter(); }
@@ -1562,9 +1581,11 @@ window.addEventListener('resize', () => { orient.until = performance.now() + 300
 // 描画
 // ======================================================================
 let focalNow = S.focal, lastKey = '', lastSteps = 0;
+let focalLock = null, focalPicking = false;
+function clearFocalLock() { focalLock = null; focalPicking = false; dirty = true; }
 function updateFocal(c, spanX, spanY, dt) {
-  let target = S.focal;
-  if (S.focalAuto && depth) {
+  let target = focalLock ?? S.focal;
+  if (focalLock === null && S.focalAuto && depth) {
     const vals = [];
     for (let j = 0; j < 7; j++) for (let i = 0; i < 7; i++)
       vals.push(depthAt(c[0] + (i / 6 - 0.5) * Math.min(spanX, 1) * 0.5, c[1] + (j / 6 - 0.5) * Math.min(spanY, 1) * 0.5));
@@ -1581,7 +1602,8 @@ function draw(dt) {
   const [dMin, dMax] = depthRange();
   if (depth && S.parallax > 0 && dMax - dMin > 0.01 && !rigEdit) {
     const soft = (v) => { const u = v / S.range; return u / Math.pow(1 + u * u * u * u, 0.25); };
-    const qx = soft(look.x) * (S.invX ? -1 : 1), qy = soft(look.y) * (S.invY ? -1 : 1);
+    const input = naturalView() && heldLook ? heldLook : look;
+    const qx = soft(input.x) * (S.invX ? -1 : 1), qy = soft(input.y) * (S.invY ? -1 : 1);
     // 奥行き差1あたりの最大ずれ（画面px）。拡大しても立体感が強くなりすぎないよう、ズームの0.3乗で増やす
     const shiftCss = 0.05 * S.parallax * Math.min(SW, SH) * Math.pow(view.zoom, 0.3);
     const shiftImg = shiftCss / s;
@@ -1591,18 +1613,19 @@ function draw(dt) {
     const spanPx = Math.hypot(qx, qy) * shiftCss * DPR * (dMax - dMin);
     steps = spanPx < 0.3 ? 0 : clamp(Math.ceil(spanPx / 2), 6, 64);
   }
-  const warpOn = !!(rigW && warpTex && phys.active && (arrowPreviewing || (!rigEdit && S.rigOn)));
+  const natural = naturalView();
+  const warpOn = !!(rigW && warpTex && phys.active && (arrowPreviewing || (!rigEdit && S.rigOn && !natural)));
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
   const photo = photoEyeScene?.src === img.src ? photoEyeScene : null;
   const sample = imgKey === 'sample-char' && !rigEdit;
-  const blink = sample && warpOn && rig?.parts.head && S.gestures ? gesture.blink : photo?.texture && S.gestures && !rigEdit ? photo.blink : 0;
-  const mouth = photo?.mouthTex ? (rigEdit ? editMode === 'mouth' && previewMouth ? 1 : 0 : S.mouthMotion ? photo.mouthOpen : 0) : 0;
-  const head = rigEdit ? (editMode==='head' ? headScene() : null) : (sample ? sampleHead : photo);
+  const blink = natural ? 0 : sample && warpOn && rig?.parts.head && S.gestures ? gesture.blink : photo?.texture && S.gestures && !rigEdit ? photo.blink : 0;
+  const mouth = !natural && photo?.mouthTex ? (rigEdit ? editMode === 'mouth' && previewMouth ? 1 : 0 : S.mouthMotion ? photo.mouthOpen : 0) : 0;
+  const head = natural ? null : rigEdit ? (editMode==='head' ? headScene() : null) : (sample ? sampleHead : photo);
   const yaw = head?.headTex ? (rigEdit ? +$('#headPreview').value : headLook.x*S.headYaw)*Math.PI/180 : 0;
   // 背面を上に向けると見上げる。マウスでは画面の上側が見上げる向き。
   const pitch = head?.headTex && !rigEdit ? headLook.y*S.headPitch*Math.PI/180 : 0;
-  const travel = !rigEdit && (sample || photo?.texture) ? S.eyeTravel/100 : 0;
+  const travel = !natural && !rigEdit && (sample || photo?.texture) ? S.eyeTravel/100 : 0;
   const eyeX = travel*clamp(look.x/S.range,-1,1), eyeY = travel*verticalLook();
   const key = [c[0], c[1], ...skew, blink, mouth, yaw, pitch, eyeX, eyeY, spanX, spanY, parX, parY, focalNow, steps, mode, canvas.width, canvas.height, warpOn ? phys.warpVer : -1, lay ? layer.ver : -1].map((v) => v.toFixed(5)).join();
   if (!dirty && key === lastKey) return;
@@ -1688,8 +1711,7 @@ function frame(now) {
   if (rigEdit) { look.x = 0; look.y = 0; }   // 骨格の編集中は傾きを止める
   followEyes(dt);
   autoCenter(dt); stepAnim(now);
-  stepRig(dt);
-  stepPhotoBlink(dt);
+  if (!naturalView()) { stepRig(dt); stepPhotoBlink(dt); }
   if (img) { draw(dt); cleared = false; if (rigEdit) drawOverlay(); }
   else if (!cleared) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0.04, 0.04, 0.047, 1); gl.clear(gl.COLOR_BUFFER_BIT); cleared = true; }
   if (now - fpsT > 1000) { fps = draws * 1000 / (now - fpsT); draws = 0; fpsT = now; }
@@ -1718,19 +1740,23 @@ function hudText() {
 // ======================================================================
 const ptrs = new Map();
 let g = null, lastTap = { t: 0, x: 0, y: 0 }, tapTimer = 0;
-function pickPerson(x,y) {
-  if (!S.puppetDrag || !S.rigOn || !layersOn() || !rig?.parts || !rigW?.idx || mode!==0) return null;
+function readViewPixel(x,y,probeMode) {
   const px=clamp(Math.floor(x*canvas.width/SW),0,canvas.width-1);
   const py=clamp(canvas.height-1-Math.floor(y*canvas.height/SH),0,canvas.height-1);
   draw(0);
   gl.useProgram(mainProg.p); gl.bindVertexArray(vao);
   gl.enable(gl.SCISSOR_TEST); gl.scissor(px,py,1,1);
   const dithering=gl.isEnabled(gl.DITHER);
-  gl.disable(gl.DITHER); gl.uniform1i(mainProg.u.uMode,2); gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.disable(gl.DITHER); gl.uniform1i(mainProg.u.uMode,probeMode); gl.drawArrays(gl.TRIANGLES,0,3);
   const v=new Uint8Array(4);
   gl.readPixels(px,py,1,1,gl.RGBA,gl.UNSIGNED_BYTE,v);
   if (dithering) gl.enable(gl.DITHER);
   gl.disable(gl.SCISSOR_TEST); dirty=true; draw(0);
+  return v;
+}
+function pickPerson(x,y) {
+  if (naturalView() || focalPicking || !S.puppetDrag || !S.rigOn || !layersOn() || !rig?.parts || !rigW?.idx || mode!==0) return null;
+  const v = readViewPixel(x,y,2);
   if (!v[0] && !v[1] && !v[2]) return null;
   return [(16*v[0]+(v[2]>>4)-1)/4094,(16*v[1]+(v[2]&15)-1)/4094];
 }
@@ -1865,11 +1891,25 @@ canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault(); if (!img) return;
   const z = clamp(view.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), minZoom(), maxZoom());
-  if (view.zoom < 1.05 && z > view.zoom) recenter();
-  placeUV(screenToUV(e.clientX, e.clientY, effCenter(), view.zoom), e.clientX, e.clientY, z);
+  if (z === view.zoom || ptrs.size) return;
+  const uv = screenToUV(e.clientX, e.clientY, effCenter(), view.zoom);
+  if (!rigEdit) {
+    if (view.zoom < 1.05 && z > view.zoom) recenter();
+    gazeOrigin = {x:look.x,y:look.y};
+  }
+  placeUV(uv, e.clientX, e.clientY, z);
 }, { passive: false });
 canvas.addEventListener('dblclick', (e) => e.preventDefault());
 function handleTap(x, y) {
+  if (focalPicking && !rigEdit && depth) {
+    const [u,v] = screenToUV(x,y,effCenter(),view.zoom);
+    if (u < 0 || u > 1 || v < 0 || v > 1) { toast('写真の中をタップしてください'); return; }
+    focalLock = readViewPixel(x,y,1)[0] / 255;
+    focalPicking = false;
+    syncFocalControls(); dirty = true;
+    toast('ここを基準にしました');
+    return;
+  }
   const now = performance.now();
   if (now - lastTap.t < 320 && Math.hypot(x - lastTap.x, y - lastTap.y) < 40) { clearTimeout(tapTimer); lastTap.t = 0; doubleTap(x, y); }
   else { lastTap = { t: now, x, y }; tapTimer = setTimeout(singleTap, 320); }
@@ -1892,6 +1932,7 @@ function doubleTap(x, y) {
 document.addEventListener('touchmove', (e) => { if (!e.target.closest('#bar,#panel,#setupGuide,#rigbar,#shelf,#imageChooser') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (!img || !$('#shelf').hidden || e.target.closest('input, select')) return;
+  if (e.key === 'Escape' && focalPicking) { focalPicking = false; syncFocalControls(); toast('位置の指定を取りやめました'); return; }
   if (e.key === 'r') { recenter(); toast('今の持ち方を基準にしました'); }
   if (e.key === 'd') { mode ^= 1; dirty = true; updateUI(); }
   if (e.key === '0') animateTo(1, 0.5, 0.5);
@@ -5284,6 +5325,9 @@ function syncFine(id) {
   });
 }
 function syncFocalControls() {
+  $('#btnFocusPick').disabled = !depth || rigEdit;
+  $('#btnFocusPick').textContent = focalPicking ? '位置の指定を取りやめる' : focalLock === null ? 'ここを基準に見る' : '基準の場所を選び直す';
+  $('#btnFocusClear').hidden = focalLock === null;
   $('#focalRange').disabled = S.focalAuto;
   $('#setupAutoFocal').checked = S.focalAuto;
   $('#setupInvert').checked = S.depthInvert;
@@ -5352,6 +5396,7 @@ const MOTION_LABEL = { off: '傾き: オフ', asking: '傾き: 確認中', waiti
 function updateUI() {
   syncPullSettings();
   syncArmControls();
+  syncFocalControls();
   const has = !!img;
   ['#btnEstimate', '#btnView', '#btnRecenter', '#btnRig'].forEach((id) => { $(id).disabled = !has; });
   $('#btnRig').disabled=!has || motionReady!==img.src;
@@ -5518,6 +5563,17 @@ $('#btnEstimate').addEventListener('click', estimateDepth);
 $('#btnView').addEventListener('click', () => { mode ^= 1; dirty = true; updateUI(); });
 $('#btnMotion').addEventListener('click', () => { if (motion.state === 'on') disableMotion(); else enableMotion(); });
 $('#btnRecenter').addEventListener('click', () => { recenter(); toast('今の持ち方を基準にしました'); });
+$('#btnFocusPick').addEventListener('click', () => {
+  if (!depth || rigEdit) return;
+  focalPicking = !focalPicking;
+  if (focalPicking) {
+    clearTimeout(tapTimer); lastTap.t = -Infinity;
+    closePanel();
+    toast('基準にしたい場所をタップしてください', 4500);
+  }
+  syncFocalControls();
+});
+$('#btnFocusClear').addEventListener('click', () => { clearFocalLock(); syncFocalControls(); });
 $('#btnSettings').addEventListener('click', () => ($('#panel').classList.contains('open') ? closePanel() : openPanel()));
 $('#btnClose').addEventListener('click', closePanel);
 $('#btnSaveDepth').addEventListener('click', saveDepth);
