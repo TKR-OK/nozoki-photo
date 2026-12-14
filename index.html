@@ -36,6 +36,11 @@
   #armDepthControls {position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));z-index:6}
   body.rig-edit #armDepthControls, body.setup-open #armDepthControls {display:none}
   #panelBackgroundStatus,#clothesStatus {display:block;overflow-wrap:anywhere}
+  #tiltPreview {position:fixed;z-index:9;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(460px,calc(100% - 24px));box-sizing:border-box;padding:10px;border:1px solid var(--line);border-radius:14px;background:rgba(16,16,20,.94)}
+  #tiltPreview .rows {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+  #tiltPreview output {font-variant-numeric:tabular-nums}
+  #tiltSeek {width:100%}
+  body.tilt-preview #notice, body.tilt-preview #armDepthControls {visibility:hidden}
   body.ui-hidden #bar, body.ui-hidden #notice { opacity: 0; transform: translateY(-8px); pointer-events: none; }
   body.ui-hidden #notice { transform: translate(-50%, 8px); }
   #start { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -127,7 +132,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.26</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.27</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -151,6 +156,10 @@
   <button class="btn" id="btnRecenter">基準リセット</button>
 </div>
 <button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">設定</button>
+<section id="tiltPreview" aria-label="傾き試写" hidden>
+  <div class="rows"><strong>傾き試写</strong><button class="btn" id="tiltPlay">一時停止</button><button class="btn" id="tiltClose">終了</button><output id="tiltTime">0.0秒</output></div>
+  <input id="tiltSeek" type="range" min="0" max="8" step="0.1" value="0" aria-label="傾き試写の位置（秒）">
+</section>
 <div id="armDepthControls" class="seg" aria-label="手足を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">手前</button><button class="btn" id="armBack" aria-pressed="false">奥側</button></div>
 
 <div id="notice"></div>
@@ -288,6 +297,7 @@
   <button class="btn" id="panelBackgroundAI" disabled>AIで背景を補完</button>
 
   <h3>見え方</h3>
+  <button class="btn" id="tiltStart" disabled>傾き試写（8秒）</button>
   <label class="grp">鑑賞モード <select data-k="viewStyle"><option value="live">動く写真（従来）</option><option value="window">自然な窓（被写体は静止）</option></select></label>
   <div class="field"><div class="lab"><span>立体感（手前と奥のずれ）</span><output></output></div>
     <input type="range" data-k="parallax" min="0" max="3" step="0.05"></div>
@@ -390,7 +400,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.26';
+const VERSION = '0.9.27';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -978,6 +988,7 @@ let dirty = true;
 function setColor(src, w, h, name) {
   if (!img || img.src !== src) {
     if (rigEdit) endRigEdit(true);
+    stopTiltPreview();
     clearFocalLock();
     if (maskTimer) saveMask(); if (cutTimer) saveCut();
     dropCut();
@@ -991,6 +1002,7 @@ function setColor(src, w, h, name) {
   dirty = true; updateUI();
 }
 function setDepth(src, w, h, label) {
+  stopTiltPreview();
   clearFocalLock();
   const tex = makeTex(src, { raw: true });
   const k = Math.min(1, 256 / Math.max(w, h));
@@ -1006,7 +1018,7 @@ function setDepth(src, w, h, label) {
   if (cut) buildLayers();   // 背景の奥行きを作り直す
   dirty = true; updateUI();
 }
-function clearDepth() { if (depth) gl.deleteTexture(depth.tex); depth = null; clearFocalLock(); if (cut) buildLayers(); dirty = true; updateUI(); }
+function clearDepth() { stopTiltPreview(); if (depth) gl.deleteTexture(depth.tex); depth = null; clearFocalLock(); if (cut) buildLayers(); dirty = true; updateUI(); }
 function depthRange() {
   if (!depth) return [0, 1];
   // 縮小した深度画像では毛先などの細い前景の最大値が平均化される。描画する層の実測範囲も含める。
@@ -1397,7 +1409,7 @@ let gazeOrigin = { x: 0, y: 0 };
 function gazeDirection(z, relative) {
   if (rigEdit || z <= 1.02) return [0, 0];
   const src = heldLook && (relative || naturalView()) ? heldLook : look;
-  const origin = relative ? gazeOrigin : {x:0,y:0};
+  const origin = relative && !tiltPreview ? gazeOrigin : {x:0,y:0};
   const gain = smoothstep(1.02, 1.6, z) * (S.panInv ? -1 : 1) * (lookSrc === 'マウス' ? -1 : 1);
   return [clamp((src.x-origin.x)/S.range,-1,1)*gain, -clamp((src.y-origin.y)/S.range,-1,1)*gain];
 }
@@ -1512,12 +1524,13 @@ function onOrient(e) {
 // 本体を揺すったときの加速（重力を除く）。画面の座標（右 x+, 上 y+）で返す
 function onDevMotion(e) { const a = e.acceleration; if (a && a.x != null) { motion.acc = [a.x, a.y || 0]; motion.accT = performance.now(); } }
 function devAccScreen() {
-  if (!motion.acc || performance.now() - motion.accT > 250) return null;
+  if (tiltPreview || !motion.acc || performance.now() - motion.accT > 250) return null;
   const th = screenAngle() * Math.PI / 180, [ax, ay] = motion.acc;
   return [ax * Math.cos(th) - ay * Math.sin(th), ax * Math.sin(th) + ay * Math.cos(th)];
 }
 // 画面の面内での重力の傾き（ラジアン、画面を右回りに回すと負）。平らに近いときは null
 function gravityRoll() {
+  if (tiltPreview) return null;
   const R = motion.R; if (!R || motion.state !== 'on' || performance.now() - motion.lastEvt > 1000) return null;
   const th = screenAngle() * Math.PI / 180, ux = R[6], uy = R[7];
   const sx = ux * Math.cos(th) - uy * Math.sin(th), sy = ux * Math.sin(th) + uy * Math.cos(th);
@@ -1525,6 +1538,7 @@ function gravityRoll() {
 }
 // 今の持ち方を基準にする（基準 = 画面の正面方向を地球座標で記録）
 function recenter() {
+  stopTiltPreview();
   headLook.x = headLook.y = 0;
   if (motion.R) motion.w = [motion.R[2], motion.R[5], motion.R[8]];
   gazeOrigin = { x:0, y:0 };
@@ -1567,7 +1581,7 @@ function rawLook() {
   lookSrc = 'なし'; return [0, 0];
 }
 function autoCenter(dt) {
-  if (!S.autoCenter || !motion.R || !motion.w || view.zoom > 1.05 || ptrs.size) return;
+  if (tiltPreview || !S.autoCenter || !motion.R || !motion.w || view.zoom > 1.05 || ptrs.size) return;
   const n = [motion.R[2], motion.R[5], motion.R[8]], k = 1 - Math.exp(-dt / 4);
   const w = motion.w.map((v, i) => v + (n[i] - v) * k), L = Math.hypot(...w);
   motion.w = w.map((v) => v / L);
@@ -1704,14 +1718,84 @@ function followEyes(dt) {
   headLook.y += (verticalLook()-headLook.y)*gain;
 }
 const stats = { est: null };
+// 試写は入力だけを差し替える。端末の傾きの基準・画像の構図・保存した設定は変更しない。
+let tiltPreview = null;
+const tiltPath = [[0,0,0],[1.4,1,0],[2.6,0,0],[4,-1,0],[5.2,0,0],[6.6,.85,.85],[8,0,0]];
+const tiltDuration = tiltPath.at(-1)[0];
+function previewAngles(t, range) {
+  t = clamp(t, 0, tiltDuration);
+  for (let i=1; i<tiltPath.length; i++) {
+    const [end, ex, ey] = tiltPath[i];
+    if (t > end) continue;
+    const [start, sx, sy] = tiltPath[i-1], k = smoothstep(start,end,t);
+    return [range*(sx+(ex-sx)*k),range*(sy+(ey-sy)*k)];
+  }
+  return [0,0];
+}
+function renderTiltPreview() {
+  $('#tiltPreview').hidden = !tiltPreview;
+  document.body.classList.toggle('tilt-preview',!!tiltPreview);
+  if (!tiltPreview) return;
+  const t = tiltPreview.t.toFixed(1);
+  $('#tiltSeek').value = t;
+  $('#tiltTime').value = t+'秒';
+  $('#tiltPlay').textContent = tiltPreview.playing ? '一時停止' : tiltPreview.t >= tiltDuration ? '最初から再生' : '再生';
+}
+function startTiltPreview() {
+  if (!img || rigEdit || ptrs.size || tiltPreview) return;
+  clearTimeout(tapTimer);
+  lastTap.t = -Infinity;
+  if (focalPicking) { focalPicking = false; syncFocalControls(); }
+  closeSetup(); closePanel(); anim = null;
+  resetPhys();
+  tiltPreview = {t:0,playing:true,live:{x:look.x,y:look.y,src:lookSrc}};
+  renderTiltPreview();
+}
+function stopTiltPreview() {
+  if (!tiltPreview) return;
+  const {x,y,src} = tiltPreview.live;
+  tiltPreview = null;
+  look.x=x; look.y=y; lookSrc=src;
+  resetPhys();
+  headLook.x=headLook.y=0;
+  renderTiltPreview();
+  dirty = true;
+}
+function setTiltTime(t) {
+  if (!tiltPreview) return;
+  tiltPreview.t = clamp(t, 0, tiltDuration);
+  tiltPreview.playing = false;
+  // スライダーで飛んだ距離を、端末を急に揺すった入力にしない。
+  resetPhys();
+  renderTiltPreview();
+}
+function toggleTiltPlay() {
+  if (!tiltPreview) return;
+  if (tiltPreview.playing) tiltPreview.playing = false;
+  else {
+    if (tiltPreview.t >= tiltDuration) { tiltPreview.t = 0; resetPhys(); }
+    tiltPreview.playing = true;
+  }
+  renderTiltPreview();
+}
 function frame(now) {
   const dt = clamp((now - lastT) / 1000, 0.001, 0.1); lastT = now;
   const [rx, ry] = rawLook();
   look.x = fX.filter(rx, dt); look.y = fY.filter(ry, dt);
+  if (tiltPreview) {
+    tiltPreview.live = {x:look.x,y:look.y,src:lookSrc};
+    if (tiltPreview.playing) {
+      tiltPreview.t = Math.min(tiltDuration, tiltPreview.t+dt);
+      if (tiltPreview.t >= tiltDuration) tiltPreview.playing = false;
+      if ($('#tiltSeek').value !== tiltPreview.t.toFixed(1) || !tiltPreview.playing) renderTiltPreview();
+    }
+    [look.x,look.y] = previewAngles(tiltPreview.t,S.range);
+    lookSrc = '試写';
+  }
   if (rigEdit) { look.x = 0; look.y = 0; }   // 骨格の編集中は傾きを止める
   followEyes(dt);
   autoCenter(dt); stepAnim(now);
-  if (!naturalView()) { stepRig(dt); stepPhotoBlink(dt); }
+  if (!naturalView() && (!tiltPreview || tiltPreview.playing)) { stepRig(dt); stepPhotoBlink(dt); }
   if (img) { draw(dt); cleared = false; if (rigEdit) drawOverlay(); }
   else if (!cleared) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0.04, 0.04, 0.047, 1); gl.clear(gl.COLOR_BUFFER_BIT); cleared = true; }
   if (now - fpsT > 1000) { fps = draws * 1000 / (now - fpsT); draws = 0; fpsT = now; }
@@ -1762,6 +1846,7 @@ function pickPerson(x,y) {
 }
 canvas.addEventListener('pointerdown', (e) => {
   if (!img) return;
+  stopTiltPreview();
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (!rigEdit && ptrs.size === 1) {
@@ -1890,6 +1975,7 @@ canvas.addEventListener('lostpointercapture', pointerEnd);
 canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { motion.mouse = null; if (!ptrs.size) cursor = null; } });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault(); if (!img) return;
+  stopTiltPreview();
   const z = clamp(view.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), minZoom(), maxZoom());
   if (z === view.zoom || ptrs.size) return;
   const uv = screenToUV(e.clientX, e.clientY, effCenter(), view.zoom);
@@ -1929,13 +2015,14 @@ function doubleTap(x, y) {
   animateTo(z, ax, ay);
 }
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault()));
-document.addEventListener('touchmove', (e) => { if (!e.target.closest('#bar,#panel,#setupGuide,#rigbar,#shelf,#imageChooser') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (!e.target.closest('#bar,#panel,#setupGuide,#rigbar,#shelf,#imageChooser,#tiltPreview') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && tiltPreview) { stopTiltPreview(); return; }
   if (!img || !$('#shelf').hidden || e.target.closest('input, select')) return;
   if (e.key === 'Escape' && focalPicking) { focalPicking = false; syncFocalControls(); toast('位置の指定を取りやめました'); return; }
   if (e.key === 'r') { recenter(); toast('今の持ち方を基準にしました'); }
   if (e.key === 'd') { mode ^= 1; dirty = true; updateUI(); }
-  if (e.key === '0') animateTo(1, 0.5, 0.5);
+  if (e.key === '0') { stopTiltPreview(); animateTo(1, 0.5, 0.5); }
   if (e.key === 'h') { S.hud = !S.hud; saveSettings(); document.body.classList.toggle('hud', S.hud); document.querySelector('[data-k="hud"]')._load(); }
 });
 
@@ -4971,6 +5058,7 @@ function editFit() {
 function fitEdit() { if (!rigEdit || !img) return; const f = editFit(); animateTo(f.z, f.ax, f.ay); }
 function openRigEdit() {
   if (!img || motionReady!==img.src) return;
+  stopTiltPreview();
   pinEditing=false; pinSelected=-1; arrowPreviewing=false; pull=null; arrowPending=null;
   editPrev = { zoom: view.zoom, ax: view.ax, ay: view.ay };
   rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
@@ -5345,6 +5433,7 @@ function beginImageSetup(key,src) {
 }
 function showSetup() {
   if (!img) return;
+  stopTiltPreview();
   closePanel();
   if (setup.src !== img.src) Object.assign(setup,{key:imgKey,src:img.src,step:depth ? 1 : 0,checking:false});
   if (setup.step === 4) setup.step = depth ? 1 : 0;
@@ -5398,6 +5487,7 @@ function updateUI() {
   syncArmControls();
   syncFocalControls();
   const has = !!img;
+  $('#tiltStart').disabled = !has || rigEdit;
   ['#btnEstimate', '#btnView', '#btnRecenter', '#btnRig'].forEach((id) => { $(id).disabled = !has; });
   $('#btnRig').disabled=!has || motionReady!==img.src;
   $('#lblDepth').classList.toggle('disabled', !has);
@@ -5563,8 +5653,13 @@ $('#btnEstimate').addEventListener('click', estimateDepth);
 $('#btnView').addEventListener('click', () => { mode ^= 1; dirty = true; updateUI(); });
 $('#btnMotion').addEventListener('click', () => { if (motion.state === 'on') disableMotion(); else enableMotion(); });
 $('#btnRecenter').addEventListener('click', () => { recenter(); toast('今の持ち方を基準にしました'); });
+$('#tiltStart').addEventListener('click', startTiltPreview);
+$('#tiltSeek').addEventListener('input', e => setTiltTime(+e.target.value));
+$('#tiltPlay').addEventListener('click', toggleTiltPlay);
+$('#tiltClose').addEventListener('click', stopTiltPreview);
 $('#btnFocusPick').addEventListener('click', () => {
   if (!depth || rigEdit) return;
+  stopTiltPreview();
   focalPicking = !focalPicking;
   if (focalPicking) {
     clearTimeout(tapTimer); lastTap.t = -Infinity;
@@ -5578,6 +5673,9 @@ $('#btnSettings').addEventListener('click', () => ($('#panel').classList.contain
 $('#btnClose').addEventListener('click', closePanel);
 $('#btnSaveDepth').addEventListener('click', saveDepth);
 $('#btnResetSettings').addEventListener('click', () => {
+  stopTiltPreview();
+  clearFocalLock();
+  resetPhys();
   S = { ...DEFAULTS }; saveSettings();
   document.querySelectorAll('[data-k]').forEach((el) => el._load());
   syncFocalControls(); document.body.classList.toggle('hud', S.hud);
@@ -5662,6 +5760,7 @@ async function playWork(item,edit=false){
   if(await openFiles([new File([file],item.name,{type:file.type})],{savedKey:item.key,fromShelf:true,edit}))closeShelf();
 }
 async function showShelf(){
+  stopTiltPreview();
   const serial=++shelf.serial;
   $('#shelf').hidden=false;$('#shelfReview').hidden=true;shelf.review=null;
   shelf.selected.clear();updateShelfSelection();releaseCovers();$('#shelfGrid').replaceChildren();
