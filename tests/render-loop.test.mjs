@@ -14,14 +14,14 @@ function fixture() {
   const stub = `
   let now=0, seq=0, dirty=false, img={}, rigEdit=false, drawsGL=0, overlays=0, rigSteps=0, dts=[], timeouts=0;
   let focalPicking=false,tapTimer=null,lastTap={t:0};
-  const view={zoom:1,ax:.5,ay:.5}, look={x:0,y:0};let lookSrc='なし';
+  const ptrs=new Map();const view={zoom:1,ax:.5,ay:.5}, look={x:0,y:0};let lookSrc='なし';
   const motion={acc:[1,2],w:[0,0,1]}, phys={lv:[9,8],lastLook:[9,8],roll0:.5};
   const fX={x:15,dx:3,filter(x){this.x=x;return x}},fY={...fX};
   const S={range:15,hud:true}, callbacks=new Map(), events=new Map(), performance={now:()=>now};
   const empty=()=>({hidden:true,replaceChildren(){},textContent:''});
   const els=new Map();function $(id){if(!els.has(id))els.set(id,empty());return els.get(id)}
   const shelf={serial:0,selected:new Set()}, localStorage={}, workLocal=[];
-  function updateShelfSelection(){}function releaseCovers(){} function workDB(){return Promise.resolve([])}
+  function cancelPoseInference(){}function updateShelfSelection(){}function releaseCovers(){} function workDB(){return Promise.resolve([])}
   const document={hidden:false,addEventListener:(key,fn)=>events.set(key,fn),body:{classList:{toggle(){}}}};
   function clamp(x,a,b){return Math.min(b,Math.max(a,x))}
   function smoothstep(a,b,v){let x=clamp((v-a)/(b-a),0,1);return x*x*(3-2*x)}

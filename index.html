@@ -132,7 +132,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.29</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.30</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -199,6 +199,9 @@
 <div id="hud"></div>
 <div id="toast" role="status"></div>
 <div id="busy"><div class="spin"></div><div id="busyText">準備中…</div></div>
+<div id="poseStatus" hidden style="position:fixed;z-index:23;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(90vw,440px);display:flex;gap:8px;align-items:center;justify-content:space-between;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:#24313e">
+  <span id="poseStatusText" role="status"></span><button class="btn" id="poseCancel" type="button">取り消す</button>
+</div>
 <canvas id="ov"></canvas>
 
 <div id="safeProbe"></div>
@@ -232,6 +235,7 @@
   </div>
   <div class="row" id="boneTools">
     <button class="btn" id="btnRigAuto">自動で推定</button>
+    <button class="btn" id="btnRigAutoWorker">操作を続けながら推定（試験）</button>
     <button class="btn" id="btnRigTpl">ひな形</button>
     <button class="btn" id="btnPins" aria-pressed="false" hidden>ピン留め</button>
     <label class="btn">骨格JSON<input type="file" id="fileRig" accept=".json,application/json" class="vh"></label>
@@ -353,6 +357,7 @@
   <output class="note" id="clothesStatus" role="status"></output>
   <div id="armMeshSettings" hidden>
     <button class="btn" id="armRestAI">元の手足の奥行きをAIで推定</button>
+    <button class="btn" id="armRestAIWorker">手足を別処理で推定（試験）</button>
     <output id="armRestStatus" class="note" role="status"></output>
     <label class="grp">調整する部位 <select id="armMeshSide"><option value="A">画面左の腕</option><option value="B">画面右の腕</option><option value="legA">画面左の脚</option><option value="legB">画面右の脚</option></select></label>
     <label class="grp">写真での位置 <select id="armRestPosition"><option value="auto">自動</option><option value="front">手前</option><option value="side">同じ奥行き</option><option value="back">奥側</option></select></label>
@@ -400,7 +405,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.29';
+const VERSION = '0.9.30';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -987,6 +992,7 @@ let dirty = true;
 
 function setColor(src, w, h, name) {
   if (!img || img.src !== src) {
+    cancelPoseInference();
     if (rigEdit) endRigEdit(true);
     stopTiltPreview();
     clearFocalLock();
@@ -2268,7 +2274,7 @@ function syncArmControls(){
   const config=armConfig($('#armMeshSide').value);
   const side=$('#armMeshSide').value;
   $('#armRestPosition').value=armRestMode(side);
-  $('#armRestAI').disabled=armRestBusy;
+  for(const id of ['armRestAI','armRestAIWorker','btnRigAuto','btnRigAutoWorker'])$(`#${id}`).disabled=armRestBusy;
   $('#armRestStatus').textContent=armRestBusy?'写真から推定中…':armRestMode(side)!=='auto'?'手動で指定した位置を使用中':rig?.armRest?.[side]?'AIの奥行きを使用中':'骨格の位置から初期値を設定';
   for(const [id,key] of Object.entries(armControls)){
     const input=$('#'+id);input.value=Math.round(config[key]*100);
@@ -2292,6 +2298,8 @@ $('#armRestPosition').onchange=e=>{
   saveRig();resetPhys();buildWeights();syncArmControls();
 };
 $('#armRestAI').onclick=()=>autoRig(true);
+$('#armRestAIWorker').onclick=()=>autoRig(true,false);
+$('#poseCancel').onclick=()=>cancelPoseInference(true);
 for(const [id,key] of Object.entries(armControls))$('#'+id).oninput=e=>{
   if(!limbMeshOn())return;
   (rig.armMesh[$('#armMeshSide').value] ??= {})[key]=+e.target.value;
@@ -4641,6 +4649,129 @@ function drawEyeGuide() {
   });
 }
 
+// 姿勢推定だけを別処理で実行。写真をネット送信せず、読むURLはSDKとモデルに限る。
+function poseWorkerMain() {
+  self.onmessage = async ({data: m}) => {
+    let model = null;
+    let blobURL = null;
+    const stage = text => self.postMessage({type:'stage', text});
+    try {
+      const {width, height, pixels, sdk, modelURL} = m;
+      if (typeof OffscreenCanvas !== 'function' || typeof ImageData !== 'function')
+        throw Error('このSafariでは画面を止めない姿勢推定に対応していません。');
+      const glCanvas = new OffscreenCanvas(1,1);
+      if (!glCanvas.getContext('webgl2')) throw Error('このSafariでは別処理のWebGL2を使えません。');
+      if (!(pixels instanceof ArrayBuffer) || width<1 || height<1 || width>768 || height>768 || pixels.byteLength!==width*height*4)
+        throw Error('推定用の画像を用意できませんでした。');
+      stage('姿勢推定を準備中…（初回はモデル等のダウンロード）');
+      // MediaPipeが内部で importScripts を使うSDKのため、classic Workerで実行する。
+      // CDNのCommonJS配信は application/node のため、同じ内容をローカルでJSとして読む。
+      let vision;
+      try {
+        const response = await fetch(sdk+'/vision_bundle.cjs',{mode:'cors',credentials:'omit'});
+        if (!response.ok) throw Error('CommonJS版がありません。');
+        blobURL = URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'application/javascript'}));
+        self.exports = {};
+        self.module = {exports:self.exports};
+        importScripts(blobURL);
+        vision = self.module.exports;
+      } catch { /* 同じSDKのES module版が利用できるか、別処理の中だけで試す。 */ }
+      finally {
+        delete self.exports;delete self.module;
+        if(blobURL){URL.revokeObjectURL(blobURL);blobURL=null;}
+      }
+      if (!vision?.FilesetResolver || !vision.PoseLandmarker) vision=await import(sdk+'/vision_bundle.mjs');
+      if (!vision?.FilesetResolver || !vision.PoseLandmarker) throw Error('姿勢推定の実行ファイルを読み込めませんでした。');
+      const files = await vision.FilesetResolver.forVisionTasks(sdk+'/wasm');
+      model = await vision.PoseLandmarker.createFromOptions(files,{
+        canvas:glCanvas,
+        baseOptions:{modelAssetPath:modelURL,delegate:'CPU'},runningMode:'IMAGE',numPoses:1,
+        minPoseDetectionConfidence:.3,minPosePresenceConfidence:.3,
+      });
+      stage('この端末で姿勢を推定中…');
+      const cv = new OffscreenCanvas(width,height);
+      const ctx = cv.getContext('2d');
+      if (!ctx) throw Error('推定用の画像を用意できませんでした。');
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels),width,height),0,0);
+      const res=model.detect(cv);
+      try {
+        self.postMessage({type:'result', points:res?.landmarks?.[0]||null, world:res?.worldLandmarks?.[0]||null});
+      } finally {res?.close?.();}
+    } catch(e) {
+      self.postMessage({type:'error', text:String(e?.message||e)});
+    } finally {
+      if(blobURL)URL.revokeObjectURL(blobURL);
+      try{model?.close()}catch{}
+    }
+  };
+}
+function createPoseWorkerClient(makeWorker, setTimer=setTimeout, clearTimer=clearTimeout, limit=90000) {
+  let active=null;
+  const error=(code,text)=>Object.assign(new Error(text),{code});
+  function finish(job,failed,data) {
+    if(active!==job)return;
+    active=null;clearTimer(job.timer);
+    const w=job.worker;w.onmessage=w.onerror=w.onmessageerror=null;
+    try{w.terminate()}catch{}
+    if(w.poseObjectURL)URL.revokeObjectURL(w.poseObjectURL);
+    if(failed)job.reject(failed);else job.resolve(data);
+  }
+  return {
+    start(data,report){
+      if(active)return Promise.reject(error('busy','別の姿勢推定を実行中です。'));
+      return new Promise((resolve,reject)=>{
+        let worker;
+        try{worker=makeWorker()}catch{reject(error('worker','このSafariでは別処理で推定を開始できません。'));return;}
+        const job={worker,resolve,reject,timer:null};active=job;
+        worker.onmessage=({data:m})=>{
+          if(active!==job||!m)return;
+          if(m.type==='stage'){if(typeof m.text==='string')report(m.text);return;}
+          if(m.type==='error')finish(job,error('worker',m.text||'姿勢推定に失敗しました。'));
+          if(m.type==='result'){
+            if((m.points!==null&&!Array.isArray(m.points))||(m.world!==null&&!Array.isArray(m.world)))
+              finish(job,error('worker','姿勢推定の結果を読み取れませんでした。'));
+            else finish(job,null,{landmarks:m.points?[m.points]:[],worldLandmarks:m.world?[m.world]:[]});
+          }
+        };
+        worker.onerror=e=>{e.preventDefault?.();finish(job,error('worker','別処理の実行ファイルを読み込めませんでした。'));};
+        worker.onmessageerror=()=>finish(job,error('worker','姿勢推定のデータを受け渡せませんでした。'));
+        job.timer=setTimer(()=>finish(job,error('timeout','姿勢推定に時間がかかったため停止しました。')),limit);
+        try{worker.postMessage(data,[data.pixels]);}catch{finish(job,error('worker','画像を別処理へ渡せませんでした。'));}
+      });
+    },
+    cancel(){if(active)finish(active,error('cancel','姿勢推定を取り消しました。'));},
+  };
+}
+let poseJob=null;
+const poseClient=createPoseWorkerClient(()=>{
+  const url=URL.createObjectURL(new Blob(['('+poseWorkerMain.toString()+')()'],{type:'application/javascript'}));
+  try{
+    const w=new Worker(url,{name:'Nozomi-photo 姿勢推定'});w.poseObjectURL=url;return w;
+  }catch(e){URL.revokeObjectURL(url);throw e;}
+});
+function setPoseStatus(text) {
+  $('#poseStatusText').textContent=text;
+  $('#poseStatus').hidden=!text;
+}
+function cancelPoseInference(message=false) {
+  if(!poseJob || poseJob.legacy)return;
+  poseJob=null;poseClient.cancel();setPoseStatus('');
+  armRestBusy=false;syncArmControls();
+  if(message)toast('姿勢推定を取り消しました。',2500);
+}
+function samePoseTarget(job) {
+  return poseJob===job && img?.src===job.src && rig===job.rig &&
+    rigEdit===job.rigEdit && editMode===job.mode && JSON.stringify(rig)===job.signature &&
+    !ptrs.size;
+}
+function rasterPose(side){
+  const k=Math.min(1,side/Math.max(img.srcW,img.srcH));
+  const cv=document.createElement('canvas');
+  cv.width=Math.max(1,Math.round(img.srcW*k));cv.height=Math.max(1,Math.round(img.srcH*k));
+  cv.getContext('2d',{willReadFrequently:true}).drawImage(img.src,0,0,cv.width,cv.height);
+  return cv;
+}
+
 let poser = null;
 async function getPoser() {
   if (poser) return poser;
@@ -4692,20 +4823,35 @@ function detectExtremities(L){
   });
   return Object.keys(result).length?result:null;
 }
-async function autoRig(restOnly=false) {
-  if (!img || armRestBusy) return;
-  const src = img.src, currentRig=rig;
+async function autoRig(restOnly=false, legacy=true) {
+  if (!img || armRestBusy || (restOnly===true&&!rig)) return;
+  const job={src:img.src, rig, signature:JSON.stringify(rig), rigEdit, mode:editMode, legacy};
+  poseJob=job;
   armRestBusy=true;syncArmControls();
   try {
-    const pl = await getPoser();
-    if (img?.src !== src) return;
-    busy('姿勢を推定中…');
-    await new Promise((r) => setTimeout(r, 30));
-    if (img?.src !== src) return;
-    const k = Math.min(1, 1024 / Math.max(img.srcW, img.srcH));
-    const cv = document.createElement('canvas'); cv.width = Math.round(img.srcW * k); cv.height = Math.round(img.srcH * k);
-    cv.getContext('2d').drawImage(img.src, 0, 0, cv.width, cv.height);
-    const res = pl.detect(cv);
+    let res;
+    if(legacy){
+      const pl=await getPoser();
+      if(!samePoseTarget(job))return;
+      busy('姿勢を推定中…');
+      await new Promise(r=>setTimeout(r,30));
+      if(!samePoseTarget(job))return;
+      const cv=rasterPose(1024);try{res=pl.detect(cv);}finally{cv.width=cv.height=1;}
+    }else{
+      setPoseStatus('姿勢推定を準備中…');
+      await new Promise(r=>setTimeout(r,0));
+      if(poseJob!==job)return;
+      const cv=rasterPose(768);
+      let data;
+      try{data={width:cv.width,height:cv.height,pixels:cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data.buffer,sdk:MP_URL,modelURL:POSE_MODEL};}
+      finally{cv.width=cv.height=1;}
+      res=await poseClient.start(data,text=>{if(poseJob===job)setPoseStatus(text)});
+    }
+    if(!samePoseTarget(job)){
+      res?.close?.();
+      if(poseJob===job)toast('編集中の骨格が変わったため、推定結果は適用しませんでした。',4000);
+      return;
+    }
     const L = res?.landmarks?.[0];
     const armRest=detectArmRest(L,res?.worldLandmarks?.[0]);
     const extremities=detectExtremities(L);
@@ -4714,7 +4860,6 @@ async function autoRig(restOnly=false) {
       wriL: P(15), wriR: P(16), hipL: P(23), hipR: P(24), kneeL: P(25), kneeR: P(26), ankL: P(27), ankR: P(28) }) : null;
     res.close?.();
     if(restOnly===true){
-      if(rig!==currentRig || img?.src!==src)return;
       if(!armRest && !extremities){toast('手足を推定できませんでした。「写真での位置」から指定できます。',4500);return;}
       if(armRest)rig.armRest={...rig.armRest,...armRest};
       if(extremities)rig.extremities={...rig.extremities,...extremities};
@@ -4726,9 +4871,15 @@ async function autoRig(restOnly=false) {
     else { rig = keepSoft(templateRig()); toast('人物を見つけられませんでした。\nひな形を置いたので、点をドラッグして合わせてください。', 5000); }
     saveRig(); updateRigBar(); dirty = true;
   } catch (e) {
+    if(poseJob!==job||e?.code==='cancel')return;
     console.error(e);
-    toast(`姿勢推定に失敗しました。\n${String(e && e.message || e).slice(0, 160)}`, 6000);
-  } finally { armRestBusy=false;syncArmControls();unbusy(); }
+    toast(`${String(e?.message||'姿勢推定に失敗しました。').slice(0,125)}\n${restOnly===true?'「写真での位置」から手動で指定できます。':'「ひな形」から手動で調整できます。'}${legacy?'':'従来の自動推定を選ぶこともできます。'}`, 6500);
+  } finally {
+    if(poseJob===job){
+      poseJob=null;armRestBusy=false;syncArmControls();setPoseStatus('');
+      if(legacy)unbusy();
+    }
+  }
 }
 // 骨格JSON：このアプリの形式、または OpenPose 形式（ComfyUI の DWPose などで書き出したもの）
 async function importRigFile(file) {
@@ -5100,6 +5251,7 @@ function openRigEdit() {
 }
 function endRigEdit(apply = true) {
   if (!rigEdit) return;
+  cancelPoseInference();
   if(!detectingCut)closeTapSegmenter();
   if (g?.type === 'eye' && apply) commitEyePoint();
   if(g?.type==='arrow' || g?.type==='wire' || g?.type==='anchor')g=null;
@@ -5596,7 +5748,8 @@ $('#btnMouthPreview').addEventListener('click', () => { previewMouth = !previewM
 $('#editEye').addEventListener('change', e => { editEye = +e.target.value; placingEyePoint = false; updateEyeTools(); });
 $('#eyePoint').addEventListener('change', e => { editEyePoint = +e.target.value; updateEyeTools(); });
 $('#btnPlaceEye').addEventListener('click', () => { placingEyePoint = !placingEyePoint; updateEyeTools(); });
-$('#btnRigAuto').addEventListener('click', autoRig);
+$('#btnRigAuto').addEventListener('click', ()=>autoRig());
+$('#btnRigAutoWorker').addEventListener('click', ()=>autoRig(false,false));
 $('#btnRigTpl').addEventListener('click', () => { if (!img) return; rig = keepSoft(templateRig()); saveRig(); updateRigBar(); dirty = true; });
 $('#softVal').addEventListener('input', (e) => {
   if (!rig) return;
@@ -5803,6 +5956,7 @@ async function playWork(item,edit=false){
   if(await openFiles([new File([file],item.name,{type:file.type})],{savedKey:item.key,fromShelf:true,edit}))closeShelf();
 }
 async function showShelf(){
+  cancelPoseInference();
   stopTiltPreview();
   const serial=++shelf.serial;
   shelfPanel.hidden=false;syncFrameLoop();$('#shelfReview').hidden=true;shelf.review=null;
