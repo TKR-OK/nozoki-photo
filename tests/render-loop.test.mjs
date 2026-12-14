@@ -21,7 +21,7 @@ function fixture() {
   const empty=()=>({hidden:true,replaceChildren(){},textContent:''});
   const els=new Map();function $(id){if(!els.has(id))els.set(id,empty());return els.get(id)}
   const shelf={serial:0,selected:new Set()}, localStorage={}, workLocal=[];
-  function cancelPoseInference(){}function updateShelfSelection(){}function releaseCovers(){} function workDB(){return Promise.resolve([])}
+  let cancelCount=0;function cancelPoseInference(){cancelCount++}function updateShelfSelection(){}function releaseCovers(){} function workDB(){return Promise.resolve([])}
   const document={hidden:false,addEventListener:(key,fn)=>events.set(key,fn),body:{classList:{toggle(){}}}};
   function clamp(x,a,b){return Math.min(b,Math.max(a,x))}
   function smoothstep(a,b,v){let x=clamp((v-a)/(b-a),0,1);return x*x*(3-2*x)}
@@ -35,7 +35,7 @@ function fixture() {
   `;
   return new Function(stub+code+`
     return {
-      count:()=>callbacks.size, paint:()=>drawsGL, rigSteps:()=>rigSteps, lastDt:()=>dts.at(-1),fps:()=>fps, hud:()=>$('#hud').textContent,
+      cancellations:()=>cancelCount,count:()=>callbacks.size, paint:()=>drawsGL, rigSteps:()=>rigSteps, lastDt:()=>dts.at(-1),fps:()=>fps, hud:()=>$('#hud').textContent,
       view, motion, phys, fX, fY, animateTo, showShelf, closeShelf,
       timeline:()=>anim&&anim.t0, pauseStamp:()=>pausedAt, setTime(t){now=t},
       tab(hidden){document.hidden=hidden;events.get('visibilitychange')()},
@@ -49,6 +49,7 @@ test('作品棚を開くと予約と描画・揺れが止まり、閉じると1�
   const x=fixture();
   assert.equal(x.count(),1); // RAFのID 0でも予約の有無を区別する
   await x.showShelf();
+  assert.equal(x.cancellations(),1);
   x.advance(1000);
   assert.equal(x.count(),0);assert.equal(x.paint(),0);assert.equal(x.rigSteps(),0);
   x.closeShelf();x.closeShelf();assert.equal(x.count(),1);

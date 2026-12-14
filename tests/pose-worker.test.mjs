@@ -67,7 +67,7 @@ function ui(){
  const console={error(){}};
  `;
  const src=block('function setPoseStatus(', 'let poser = null;')+block('async function autoRig(', '// 骨格JSON：');
- return new Function(stub+src+`return {run:autoRig,cancel:cancelPoseInference,els,toasts,opts:()=>pixels,result:()=>result,fail:()=>failed,uses:()=>legacyUses,applied:()=>applied,rig:()=>rig,busy:()=>armRestBusy,changeImage(){img={...img,src:{id:'b'}}}};`)();
+ return new Function(stub+src+`return {run:autoRig,cancel:cancelPoseInference,els,toasts,opts:()=>pixels,result:()=>result,fail:()=>failed,uses:()=>legacyUses,applied:()=>applied,rig:()=>rig,busy:()=>armRestBusy,changeImage(){img={...img,src:{id:'b'}}},clearRig(){rig=null}};`)();
 }
 const ready=()=>new Promise(r=>setTimeout(r,12));
 const success=()=>({landmarks:[[{x:.2,y:.5}]],worldLandmarks:[[]]});
@@ -90,4 +90,12 @@ test('app entry discards changed photo and in-place rig edits, and supports canc
 });
 test('legacy entry still exists and uses the previous mechanism explicitly',async()=>{
   const u=ui();await u.run();assert.equal(u.applied(),1);assert.equal(u.uses(),1);
+});
+
+test('no detection keeps existing joints; only a new rig gets a template',async()=>{
+  const old=ui(),fresh=ui();fresh.clearRig();
+  const a=old.run(false,false),b=fresh.run(false,false);await ready();
+  old.result()({landmarks:[],worldLandmarks:[]});fresh.result()({landmarks:[],worldLandmarks:[]});
+  await Promise.all([a,b]);assert.deepEqual(old.rig().j,[.2,.4]);assert.equal(old.applied(),0);
+  assert.deepEqual(fresh.rig().j,['template']);assert.equal(fresh.applied(),1);
 });

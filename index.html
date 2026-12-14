@@ -4868,6 +4868,7 @@ async function autoRig(restOnly=false, legacy=true) {
       return;
     }
     if (r) { if(armRest)r.armRest=armRest;if(extremities)r.extremities=extremities;rig = keepSoft(r); toast('推定しました。ずれている点はドラッグで直せます。', 3500); }
+    else if (!legacy && rig) { toast('人物を見つけられませんでした。今の骨格はそのままです。', 4500); return; }
     else { rig = keepSoft(templateRig()); toast('人物を見つけられませんでした。\nひな形を置いたので、点をドラッグして合わせてください。', 5000); }
     saveRig(); updateRigBar(); dirty = true;
   } catch (e) {
