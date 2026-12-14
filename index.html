@@ -132,7 +132,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.27</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.28</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -197,7 +197,7 @@
   </div>
 </aside>
 <div id="hud"></div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 <div id="busy"><div class="spin"></div><div id="busyText">準備中…</div></div>
 <canvas id="ov"></canvas>
 
@@ -400,7 +400,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.27';
+const VERSION = '0.9.28';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -2298,7 +2298,11 @@ function validEyes(eyes) {
 }
 function validRig(r) { return !!(r && r.j && r.parts && JN.every((n) => Array.isArray(r.j[n]) && r.j[n].length >= 2 && Number.isFinite(r.j[n][0]) && Number.isFinite(r.j[n][1]))); }
 // 骨格を外したときは 'none' を残す（サンプルの既定の骨格に戻らないように）
-function saveRig() { if (imgKey) try { localStorage.setItem(RKEY + imgKey, rig ? JSON.stringify(rig) : 'none'); } catch {} }
+function saveRig() {
+  if (!imgKey) return;
+  try { localStorage.setItem(RKEY + imgKey, rig ? JSON.stringify(rig) : 'none'); }
+  catch { warnUnsaved('骨格・動点'); }
+}
 // 戻り値：保存なし → undefined、外した → null
 function loadRig(key) {
   let s = null; try { s = localStorage.getItem(RKEY + key); } catch {}
@@ -2355,7 +2359,7 @@ function saveCanvasMask(prefix, m) {
   try {
     if (!m) localStorage.removeItem(prefix + imgKey);
     else localStorage.setItem(prefix + imgKey, canvasEmpty(m) ? 'none' : m.cv.toDataURL('image/png'));
-  } catch { toast('塗った範囲を保存できませんでした（保存容量の不足）', 3500); }
+  } catch { warnUnsaved(prefix === CKEY ? '切り抜き' : '揺れる範囲'); }
 }
 function saveMask() { clearTimeout(maskTimer); maskTimer=0; saveCanvasMask(MKEY, mask); }
 function saveCut() { clearTimeout(cutTimer); cutTimer=0; saveCanvasMask(CKEY, cut); }
@@ -3882,7 +3886,8 @@ function loadPhotoEyes(key) {
 }
 function savePhotoEyes(scene) {
   try { localStorage.setItem(EYE_KEY+scene.key,JSON.stringify({ maps:scene.maps, handles:scene.handles,
-    mouthRest:scene.mouthRest, mouthMap:scene.mouthMap, mouthHandles:scene.mouthHandles, head:scene.head })); } catch {}
+    mouthRest:scene.mouthRest, mouthMap:scene.mouthMap, mouthHandles:scene.mouthHandles, head:scene.head })); }
+  catch { warnUnsaved('目・口・頭の調整'); }
 }
 async function detectPhotoEyes(scene,target = 'eyes') {
   if (!scene || scene.detecting) return;
@@ -5107,9 +5112,8 @@ function depthStore() {
 }
 async function rememberDepth(key,blob) {
   if (!blob || !key || key === 'sample-char' || key === 'sample-landscape') return;
-  const db = await depthStore();
-  if (!db) return;
-  try { db.transaction('depth','readwrite').objectStore('depth').put(blob,key); } catch {}
+  try { await workDB(store => store.put(blob,key),true); }
+  catch { warnUnsaved('深度マップ'); }
 }
 // 写真やマスクは端末内の専用ワーカーにだけ渡す。推論が終わったらワーカーごとメモリを返す。
 const backgroundRuntime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
@@ -5478,6 +5482,17 @@ function closePanel() { $('#panel').classList.remove('open'); $('#btnSettings').
 function enterViewer() { $('#start').hidden = true; $('#bar').hidden = false; showUI(); }
 let toastTimer = 0;
 function toast(t, ms = 2400) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), ms); }
+const unsavedParts = new Set();
+function warnUnsaved(part) {
+  const pending = unsavedParts.size > 0;
+  unsavedParts.add(part);
+  if (pending) return;
+  // 「読み込みました」など同じ操作の案内より後に、失敗した項目をまとめて知らせる。
+  queueMicrotask(() => {
+    toast(`端末に保存できませんでした：${[...unsavedParts].join('、')}\n画像を閉じる前に、保存容量やブラウザの設定を確認してください。`,6500);
+    unsavedParts.clear();
+  });
+}
 function busy(t) { $('#busy').classList.add('show'); busyText(t); }
 function busyText(t) { $('#busyText').textContent = t; }
 function unbusy() { $('#busy').classList.remove('show'); }
