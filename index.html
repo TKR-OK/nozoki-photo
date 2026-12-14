@@ -127,7 +127,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.9.24</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.9.25</small></h1>
   <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
   <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
   <div class="row" id="startStep2" hidden>
@@ -387,7 +387,7 @@
 </div>
 
 <script type="module">
-const VERSION = '0.9.24';
+const VERSION = '0.9.25';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -537,6 +537,8 @@ vec2 P(vec2 b, float h) { return b - uPar * (uFocal - h); }
 // L=1 で人物に横から入ったときは当たりにせず、人物の後ろを通り抜ける
 float march(vec2 b, int L, float hTop, float hBot, int n) {
   float hPrev = hTop, sPrev = Dl(P(b, hTop), L), dPrev = hTop - sPrev;
+  // 最前面と同じ高さから始まる場合も面に当たる。輪郭外から横に入る場合は従来どおり除外する。
+  if (L == 1 && dPrev <= 0.0) return hTop;
   for (int i = 1; i <= 96; i++) {
     if (i > n) break;
     float h = mix(hTop, hBot, float(i) / float(n));
@@ -997,7 +999,10 @@ function setDepth(src, w, h, label) {
 function clearDepth() { if (depth) gl.deleteTexture(depth.tex); depth = null; if (cut) buildLayers(); dirty = true; updateUI(); }
 function depthRange() {
   if (!depth) return [0, 1];
-  const lo = S.depthInvert ? 1 - depth.max : depth.min, hi = S.depthInvert ? 1 - depth.min : depth.max;
+  // 縮小した深度画像では毛先などの細い前景の最大値が平均化される。描画する層の実測範囲も含める。
+  const min = layersOn() ? Math.min(depth.min, layer.fMin) : depth.min;
+  const max = layersOn() ? Math.max(depth.max, layer.fMax) : depth.max;
+  const lo = S.depthInvert ? 1 - max : min, hi = S.depthInvert ? 1 - min : max;
   return [Math.max(0, lo - 0.004), Math.min(1, hi + 0.004)];
 }
 function depthAt(u, v) {
@@ -1377,7 +1382,7 @@ function clampCenter(cx, cy, z) {
   return [hw >= 0.5 ? 0.5 : clamp(cx, hw, 1 - hw), hh >= 0.5 ? 0.5 : clamp(cy, hh, 1 - hh)];
 }
 // 傾きで見渡す量。等倍では0、拡大するほど効く
-let heldLook = null;
+let heldLook = null, viewGestureChanged = false;
 let gazeOrigin = { x: 0, y: 0 };
 function gazeDirection(z, relative) {
   if (rigEdit || z <= 1.02) return [0, 0];
@@ -1734,8 +1739,8 @@ canvas.addEventListener('pointerdown', (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (!rigEdit && ptrs.size === 1) {
-    [view.ax,view.ay] = effCenter();
-    heldLook = gazeOrigin = {x:look.x,y:look.y};
+    heldLook = {x:look.x,y:look.y};
+    viewGestureChanged = false;
   }
   anim = null;
   if (rigEdit) cursor = { x: e.clientX, y: e.clientY };
@@ -1767,9 +1772,15 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 function startPinch() {
   const [a, b] = [...ptrs.values()];
-  if (view.zoom < 1.05) recenter();   // 等倍から拡大を始めるときは、その時の持ち方を基準にする
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-  g = { type: 'pinch', uv: screenToUV(mx, my, effCenter(), view.zoom), z0: view.zoom, d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), moved: true };
+  g = { type: 'pinch', uv: screenToUV(mx, my, effCenter(), view.zoom), z0: view.zoom,
+    d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), mx, my, moved: false };
+}
+function beginViewGesture() {
+  if (!heldLook || viewGestureChanged) return;
+  [view.ax,view.ay] = effCenter();
+  gazeOrigin = heldLook;
+  viewGestureChanged = true;
 }
 canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse' && e.buttons === 0) {
@@ -1801,23 +1812,36 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (g?.type === 'pan' && ptrs.size === 1) {
     if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 8) g.moved = true;
     if (g.moved) {
+      beginViewGesture();
       placeUV(screenToUV(g.x,g.y,effCenter(),view.zoom),e.clientX,e.clientY,view.zoom);
       dirty = true;
     }
     g.x = e.clientX; g.y = e.clientY;
   } else if (g?.type === 'pinch' && ptrs.size >= 2) {
     const [a, b] = [...ptrs.values()];
-    const z = clamp(g.z0 * Math.hypot(a.x - b.x, a.y - b.y) / g.d0, minZoom(), maxZoom());
-    placeUV(g.uv, (a.x + b.x) / 2, (a.y + b.y) / 2, z);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const d = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
+    if (!g.moved) {
+      if (Math.abs(d - g.d0) <= 3 && Math.hypot(mx - g.mx, my - g.my) <= 3) return;
+      beginViewGesture();
+      if (g.z0 < 1.05 && !rigEdit) recenter(); // 実際に拡大したときだけ基準にする
+      g.moved = true;
+    }
+    const z = clamp(g.z0 * d / g.d0, minZoom(), maxZoom());
+    placeUV(g.uv, mx, my, z);
   }
 });
 function pointerEnd(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
   if (!ptrs.size && heldLook) {
-    const center = effCenter(); heldLook = null;
-    gazeOrigin = {x:look.x,y:look.y};
-    [view.ax,view.ay] = center;
+    // タップ・長押し・人物をつかむだけなら、一時固定を解除するだけ。
+    if (viewGestureChanged) {
+      [view.ax,view.ay] = effCenter();
+      gazeOrigin = {x:look.x,y:look.y};
+    }
+    heldLook = null;
+    viewGestureChanged = false;
   }
   if (e.pointerType !== 'mouse' && !ptrs.size) cursor = null;
   if (g?.type==='cutTap' && e.type==='pointerup' && !ptrs.size && Math.hypot(e.clientX-g.x,e.clientY-g.y)<=10){
@@ -1831,7 +1855,7 @@ function pointerEnd(e) {
   if (g?.type === 'paint') endPaint(false);
   if(g?.type==='anchor' && e.type==='pointerup')finishAnchor(e.clientX,e.clientY);
   if (e.type === 'pointerup' && (g?.type === 'pan' || g?.type === 'grab') && ptrs.size === 0 && !g.moved && performance.now() - g.t < 350) handleTap(e.clientX, e.clientY);
-  if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: 0, moved: true }; }
+  if (ptrs.size === 1) { const [p] = ptrs.values(); g = { type: 'pan', x: p.x, y: p.y, sx: p.x, sy: p.y, t: -Infinity, moved: false }; }
   else if (ptrs.size === 0) g = null;
 }
 canvas.addEventListener('pointerup', pointerEnd);
