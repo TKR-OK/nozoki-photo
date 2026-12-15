@@ -197,7 +197,13 @@
   #volumeBrushLayer:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;background:#10141b}
   #volumeBrushCanvas{position:static;display:block;max-width:100%;max-height:100%;touch-action:none}
   .volume-details>summary{min-height:36px;padding-block:7px}
-  .volume-controls{max-height:48dvh;overflow:auto;overscroll-behavior:contain}
+  .volume-controls{max-height:46dvh;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+  @media(orientation:landscape) and (min-width:760px){
+    #volumeDialog {width:min(1135px,96vw);height:94dvh;}
+    #volumeDialog[open]{grid-template-columns:minmax(0,1fr) clamp(235px,27vw,310px);grid-template-rows:auto minmax(0,1fr)}
+    .volume-top{grid-column:1/-1}.volume-controls{max-height:none;border-inline-start:1px solid var(--line);align-content:start}
+    .volume-turn .btn{padding-inline:7px;font-size:.83rem}
+  }
   @media(max-height:480px) and (min-width:620px){.volume-controls{max-height:none;align-content:start}}
   @media(max-width:500px){#btnRecenter{top:auto;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 63px);font-size:.83rem}}
 </style>
@@ -499,6 +505,12 @@
     <label class="volume-range">角度 <input id="volumeAngle" type="range" min="-90" max="90" step="1" value="0"><output id="volumeAngleTxt">正面（0°）</output></label>
     <div class="volume-options"><button class="btn" id="volumeStyle" type="button" aria-pressed="false">形だけ見る</button>
       <label class="volume-range">厚みの推定 <input id="volumeThickness" type="range" min=".45" max="1.55" step=".05" value="1"></label></div>
+    <div class="volume-options" id="volumeAiOptions">
+      <button type="button" class="btn" id="volumeAi" disabled>AIで凹凸を再推定（試験）</button>
+      <button type="button" class="btn" id="volumeAiCancel" hidden>中止</button>
+      <button type="button" class="btn" id="volumeAiCompare" hidden>元の深度に戻す</button>
+    </div>
+    <p class="note" id="volumeAiStatus" role="status"></p>
     <details class="task-section volume-details" id="volumeSoftControls"><summary>立体のやわらかさ</summary><div>
       <label class="chk"><input type="checkbox" id="volumeDynamics">立体を自然に揺らす</label>
       <label class="volume-range">全体のやわらかさ <input type="range" id="volumeSoftness" min="0" max="2" step=".05" value="1"></label>
@@ -512,12 +524,6 @@
       <p class="note">立体ビューだけの調整です。何も塗らない部分は深度から決まります。</p>
       <p class="note" id="volumeSoftStatus" role="status"></p>
     </div></details>
-    <div class="volume-options" id="volumeAiOptions">
-      <button type="button" class="btn" id="volumeAi" disabled>AIで凹凸を再推定（試験）</button>
-      <button type="button" class="btn" id="volumeAiCancel" hidden>中止</button>
-      <button type="button" class="btn" id="volumeAiCompare" hidden>元の深度に戻す</button>
-    </div>
-    <p class="note" id="volumeAiStatus" role="status"></p>
     <p class="note" id="volumeHint">横ドラッグでも回せます。横の色は前景色からの補完です。見えない模様や背面は復元しません。</p>
     <p class="note" id="volumeStatus" role="status"></p>
   </div>
