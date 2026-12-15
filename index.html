@@ -126,44 +126,78 @@
   .workCover img {width:100%;height:116px;object-fit:contain;display:block;background:#10161c;margin-bottom:6px}
   .workCover[aria-pressed=true] {outline:3px solid #72dccc}
   #shelfReview {background:#24313e;padding:12px;margin-bottom:12px;white-space:pre-line}
+
+  #bar {left:50%;right:auto;top:auto;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);gap:5px;justify-content:center;width:max-content;max-width:96vw;overflow:visible;padding:5px;background:rgba(18,20,26,.88);border:1px solid var(--line);border-radius:18px}
+  #bar .btn {min-height:44px;padding-inline:clamp(7px,2vw,16px);white-space:normal;line-height:1.15}
+  #bar #btnSettings {position:static}
+  body.ui-hidden #bar {opacity:0;visibility:hidden;transform:translate(-50%,8px);pointer-events:none}
+  #showTaskMenu {display:none;position:fixed;bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:5;min-height:44px;background:rgba(18,20,26,.74)}
+  body.ui-hidden:not(.setup-open):not(.rig-edit):not(.tilt-preview) #showTaskMenu:not([hidden]) {display:inline-flex}
+  body.setup-open #bar,body.rig-edit #bar,body.tilt-preview #bar {display:none}
+  #notice {top:max(10px,env(safe-area-inset-top));bottom:auto}
+  #viewTray,#motionTray {position:fixed;z-index:7;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 64px);left:50%;transform:translateX(-50%);width:min(420px,94vw);max-height:58dvh;overflow:auto;touch-action:pan-y;padding:10px 13px;background:rgba(18,20,26,.96);border:1px solid var(--line);border-radius:16px}
+  #viewTray p,#motionTray p {margin:0 0 .45em}
+  #motionTray .task-actions {align-items:center}
+  #sampleQuick {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  #sampleQuick .btn {min-height:44px;white-space:normal}
+  #editorToolStatus {margin:0;max-width:94vw;font-size:.88rem}
+  .editor-secondary>summary {min-height:44px;padding:10px;cursor:pointer}
+  .editor-secondary .seg {display:flex;justify-content:center}
+  #armDepthControls {bottom:calc(max(10px,env(safe-area-inset-bottom)) + 67px)}
+  #panel {width:min(390px,96vw)}
+  #panel:not(.open) {visibility:hidden}
+  #panel.open {visibility:visible}
+  .task-actions {display:flex;gap:7px;flex-wrap:wrap;margin-block:8px}
+  .task-section {border-block-end:1px solid var(--line)}
+  .task-section>summary {min-height:44px;padding:11px 3px;cursor:pointer}
+  .task-section>div {padding:0 3px 10px}
+  #setupReadiness {display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:7px 0;font-size:.82rem}
+  #setupReadiness li {border:1px solid var(--line);border-radius:99px;padding:3px 8px}
+  #setupReadiness li[aria-current="step"] {outline:1px solid currentColor}
+  #rigbar .seg {flex-wrap:wrap;max-width:100%;border-radius:15px}
+  #rigbar .btn {min-height:44px}
+  #bar {box-sizing:border-box;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:min(96vw,474px)}
+  #motionDepthDock #armDepthControls {position:static; margin-block:4px}
+  body.setup-open #viewTray,body.setup-open #motionTray,body.rig-edit #viewTray,body.rig-edit #motionTray,
+  body.tilt-preview #viewTray,body.tilt-preview #motionTray {display:none}
+  @media(max-height:480px){#start{overflow:auto;justify-content:safe center;padding-block:12px}#rigbar{max-height:55dvh}}
+  @media(max-width:460px){#bar .btn{font-size:.83rem;padding-inline:3px}
+    #rigbar .row,#rigbar .grp{max-width:100%}#rigbar input[type=range]{max-width:36vw}}
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.10.0</small></h1>
-  <p>写真やイラストを傾けると立体に見えます。<br>拡大して顔を中央にドラッグし、そこからiPadを下に向けると足元を見渡せます。</p>
-  <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">はじめる</button></div>
-  <div class="row" id="startStep2" hidden>
+  <h1>Nozomi-photo<small>試作 v0.11.0</small></h1>
+  <p>写真・イラストを傾けて見たり、人物を触って動かしたりできます。</p>
+  <div class="row" id="startStep1"><button class="btn primary" id="btnBegin">傾きを使う</button></div>
+  <div class="row" id="startStep2">
     <button class="btn primary" id="btnSampleChar">人物サンプル</button>
     <button class="btn" id="shelfStart">作品棚</button>
     <button class="btn primary" id="btnSample">風景サンプル</button>
     <button class="btn primary" id="fileStart">画像を開く</button>
   </div>
-  <p class="hint" id="startHint">iPadでは最初に、傾きセンサーの使用許可を求めます。<br>画像と深度マップ（白が手前）を2枚同時に選ぶと、両方を読み込みます。<br>PCの共有フォルダの画像は、iPadの「ファイル」アプリでサーバに接続しておくと「画像を開く」から選べます。</p>
+  <p class="hint" id="startHint">はじめてなら「人物サンプル」。自分の画像は「画像を開く」。傾きはあとからでも使えます。</p>
 </div>
 
-<div id="bar" hidden>
-  <button class="btn" id="shelfOpen">作品棚</button>
-  <button class="btn" id="fileOpen">開く</button>
-  <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
-  <button class="btn" id="btnEstimate">深度を推定</button>
-  <button class="btn" id="btnView">深度表示</button>
-  <button class="btn" id="layerSample" hidden>人物試写：手前と奥</button>
-  <output id="layerSampleStatus" role="status" hidden></output>
-  <button class="btn" id="btnRig">動き</button>
-  <span class="sp"></span>
-  <button class="btn" id="btnMotion">傾き: オフ</button>
-  <button class="btn" id="btnRecenter">基準リセット</button>
-</div>
-<button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">設定</button>
+<nav id="bar" hidden aria-label="作業メニュー">
+  <button class="btn" id="viewMode" type="button" aria-controls="viewTray" aria-expanded="false">鑑賞</button>
+  <button class="btn" id="createMode">人物を作る</button>
+  <button class="btn" id="motionMode" type="button" aria-controls="motionTray" aria-expanded="false">動かす</button>
+  <button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">作品棚・詳細</button>
+</nav>
+<button class="btn" id="showTaskMenu" type="button" aria-controls="bar" hidden>操作を表示</button>
+<aside id="viewTray" hidden aria-label="鑑賞の道具"><div class="task-actions"><strong>鑑賞</strong><button class="btn" id="viewClean" type="button">写真だけ表示</button></div><p>ピンチで拡大。写真をタップすると操作を隠せます。</p><div class="task-actions"><button class="btn" id="btnMotion">傾き: オフ</button><button class="btn" id="btnRecenter">基準リセット</button></div></aside>
+<aside id="motionTray" hidden aria-label="動かす"><div class="task-actions"><strong>動かす</strong><button class="btn" id="closeMotionTray" type="button">閉じる</button></div><p>骨格や動点がある画像は、人物を触って動きを確認できます。</p><label class="chk"><input type="checkbox" data-k="rigOn">人物の揺れを有効にする</label><label class="chk"><input type="checkbox" id="layerEnabled">顔・胴・腕・手の前後を分ける</label><p id="motionPrereq" class="note" role="status"></p><div class="task-actions"><button class="btn" id="tiltStart" disabled>傾き試写（8秒）</button><button class="btn" id="btnRig">骨格・動点を編集</button></div><div id="motionDepthDock"></div><div id="sampleQuick"><button class="btn" id="layerSample" hidden>人物試写：手前と奥</button>
+  <output id="layerSampleStatus" role="status" hidden></output></div></aside>
 <section id="tiltPreview" aria-label="傾き試写" hidden>
   <div class="rows"><strong>傾き試写</strong><button class="btn" id="tiltPlay">一時停止</button><button class="btn" id="tiltClose">終了</button><output id="tiltTime">0.0秒</output></div>
   <input id="tiltSeek" type="range" min="0" max="8" step="0.1" value="0" aria-label="傾き試写の位置（秒）">
 </section>
-<div id="armDepthControls" class="seg" aria-label="手足を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">手前</button><button class="btn" id="armBack" aria-pressed="false">奥側</button></div>
 
+
+<div id="viewerDepthDock"><div id="armDepthControls" class="seg" aria-label="手足を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">手前</button><button class="btn" id="armBack" aria-pressed="false">奥側</button></div></div>
 <div id="notice"></div>
 <dialog id="imageChooser" style="max-height:78dvh;max-width:90vw;overflow:auto;touch-action:pan-y;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:12px">
   <h3 id="folderTitle">画像を開く</h3>
@@ -184,7 +218,7 @@
 </section>
 <aside id="setupGuide" hidden aria-label="画像の初期設定">
   <div class="lab"><b id="setupTitle"></b><button class="btn" id="btnSetupClose">後で</button></div>
-  <p class="note" id="setupStatus" role="status"></p>
+  <ol id="setupReadiness" aria-label="準備の進み具合"><li data-ready="depth">深度</li><li data-ready="cut">切り抜き</li><li data-ready="rig">骨格</li><li data-ready="play">動作確認</li></ol><p class="note" id="setupStatus" role="status"></p>
   <div id="setupDepth" class="setupRow" hidden><button class="btn" id="btnSetupRead">深度マップを選ぶ</button><button class="btn" id="btnSetupEstimate">AIで深度を作る</button></div>
   <div id="setupFocal" class="setupRow" hidden>
     <label class="chk"><input type="checkbox" id="setupAutoFocal">焦点を自動で合わせる</label>
@@ -208,12 +242,13 @@
 
 <div id="safeProbe"></div>
 <div id="rigbar" hidden>
-  <div class="hint" id="rigHint"></div>
+  <p id="editorToolStatus" role="status"></p><div class="hint" id="rigHint"></div>
   <div class="row">
-    <span class="seg"><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="eyes" hidden>目</button><button class="btn" data-emode="mouth" hidden>口</button><button class="btn" data-emode="arrows">動点</button><button class="btn" data-emode="head">頭部ワイヤー</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button><button class="btn" data-emode="cut">切り抜き</button></span>
+    <span class="seg" aria-label="基本の編集"><button class="btn" data-emode="cut">切り抜き</button><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="arrows">動点</button></span>
     <button class="btn" id="btnFit">全体を表示</button>
     <button class="btn primary" id="btnRigDone">完了</button>
   </div>
+  <details class="editor-secondary"><summary>おもな微調整</summary><span class="seg" aria-label="微調整"><button class="btn" data-emode="head">頭部ワイヤー</button><button class="btn" data-emode="eyes" hidden>目</button><button class="btn" data-emode="mouth" hidden>口</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button></span></details>
   <div class="row" id="arrowTools" hidden>
     <label class="grp">動点<select id="arrowSelect"></select></label>
     <label class="grp">方向<select id="arrowMode"><option value="one">一方向</option><option value="both">双方向</option></select></label>
@@ -295,15 +330,27 @@
 </div>
 
 <div id="panel">
-  <h2>設定 <button class="btn" id="btnClose">閉じる</button></h2>
+  
+  <h2>作品棚・詳細 <button class="btn" id="btnClose">閉じる</button></h2>
+<div class="task-actions"><button class="btn" id="shelfOpen">作品棚</button><button class="btn" id="fileOpen">画像を開く</button></div><details class="task-section"><summary>画像の準備・補完</summary><div>
   <button class="btn" id="btnShowSetup">画像の初期設定</button>
   <label class="chk"><input type="checkbox" data-k="setupOnOpen">新しい画像で初期設定を開く</label>
   <label class="chk"><input type="checkbox" data-k="autoBackground">切り抜き確定後に背景を自動でAI補完（初回モデル約28 MB）</label>
   <output id="panelBackgroundStatus" role="status"></output>
-  <button class="btn" id="panelBackgroundAI" disabled>AIで背景を補完</button>
-
-  <h3>見え方</h3>
-  <button class="btn" id="tiltStart" disabled>傾き試写（8秒）</button>
+  <button class="btn" id="panelBackgroundAI" disabled>AIで背景を補完</button></div></details>
+  <details class="task-section"><summary>鑑賞の道具</summary><div class="task-actions">
+  
+  
+  <label class="btn" id="lblDepth">深度を読込<input type="file" id="fileDepth" accept="image/*" class="vh"></label>
+  <button class="btn" id="btnEstimate">深度を推定</button>
+  <button class="btn" id="btnView">深度表示</button>
+  
+  
+  
+  
+  
+</div></details>
+  <details class="task-section"><summary>鑑賞・傾き</summary><div><h3>見え方</h3>
   <label class="grp">鑑賞モード <select data-k="viewStyle"><option value="live">動く写真（従来）</option><option value="window">自然な窓（被写体は静止）</option></select></label>
   <div class="field"><div class="lab"><span>立体感（手前と奥のずれ）</span><output></output></div>
     <input type="range" data-k="parallax" min="0" max="3" step="0.05"></div>
@@ -319,20 +366,14 @@
   <div class="field"><div class="lab"><span>焦点の奥行き（0=奥, 1=手前）</span><output></output></div>
     <div class="fine"><button class="btn" data-step="focalRange" data-delta="-1" aria-label="焦点を0.01減らす">−</button>
       <input type="range" data-k="focal" min="0" max="1" step="0.01" id="focalRange">
-      <button class="btn" data-step="focalRange" data-delta="1" aria-label="焦点を0.01増やす">＋</button></div></div>
-
-  <h3>傾き</h3>
-  <label class="chk"><input type="checkbox" data-k="autoCenter">等倍のときは今の持ち方へゆっくり戻す</label>
+      <button class="btn" data-step="focalRange" data-delta="1" aria-label="焦点を0.01増やす">＋</button></div></div><h3>傾き</h3><label class="chk"><input type="checkbox" data-k="autoCenter">等倍のときは今の持ち方へゆっくり戻す</label>
   <label class="chk"><input type="checkbox" data-k="invX">立体の左右を反転</label>
   <label class="chk"><input type="checkbox" data-k="invY">立体の上下を反転</label>
   <label class="chk"><input type="checkbox" data-k="panInv">見渡す向きを反転（標準：向いた方を見る）</label>
   <div class="field"><div class="lab"><span>画面の向きの補正</span></div>
     <select data-k="orient"><option value="auto">自動</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
-  <p class="note">傾けた向きと動く向きが90°ずれるときに切り替えます。「情報を表示」に今の判定が出ます。</p>
-
-  <h3>動き（体の揺れ）</h3>
-  <h3>人物の多層立体</h3>
-  <label class="chk"><input type="checkbox" id="layerEnabled">顔・胴・左右の腕と手を別々に重ねる（この作品だけ）</label>
+  <p class="note">傾けた向きと動く向きが90°ずれるときに切り替えます。「情報を表示」に今の判定が出ます。</p></div></details>
+  <details class="task-section"><summary>人物の動き・切り抜き</summary><div><h3>人物の多層立体</h3>
   <div id="layerFields" hidden>
     <label class="grp">部位<select id="layerPart"></select></label>
     <label class="grp">前後位置 <input id="layerOffset" type="range" min="-100" max="100" value="0" step="1"><output id="layerOffsetText"></output></label>
@@ -340,7 +381,7 @@
     <button class="btn" id="layerGuide" aria-pressed="false">部位の色分け</button>
     <p class="note">「動く写真」で人物の揺れがオンのときに表示します。「自然な窓」では人物を動かしません。顔の裏や写真に写っていない部分は復元しません。</p>
   </div>
-  <label class="chk"><input type="checkbox" data-k="rigOn">揺らす（「動き」で骨格や揺れる範囲を決めた画像）</label>
+  
   <div class="field"><div class="lab"><span>体の揺れの強さ</span><output></output></div>
     <input type="range" data-k="sway" min="0" max="2" step="0.05"></div>
   <div class="field"><div class="lab"><span>縦揺れの強さ</span><output></output></div>
@@ -360,9 +401,7 @@
   <div class="field"><div class="lab"><label for="boneStretch">骨の伸び（画像別）</label><output id="boneStretchOut"></output></div><input type="range" id="boneStretch" min="0" max="40" step="1"></div>
   <div class="field"><div class="lab"><label for="boneFollow">他の骨の追従（画像別）</label><output id="boneFollowOut"></output></div><input type="range" id="boneFollow" min="0" max="100" step="1"></div>
   <div class="field"><div class="lab"><label for="releaseSway">離した後の揺れ</label><output></output></div>
-    <input id="releaseSway" type="range" data-k="releaseSway" min="0" max="100" step="1" data-fmt="%"></div>
-  <h3>手足と胴体の3D（画像別）</h3>
-  <label class="chk"><input type="checkbox" id="armMeshEnabled">腕を胸の前・背中側へ動かす</label>
+    <input id="releaseSway" type="range" data-k="releaseSway" min="0" max="100" step="1" data-fmt="%"></div><h3>手足と胴体の3D（画像別）</h3><label class="chk"><input type="checkbox" id="armMeshEnabled">腕を胸の前・背中側へ動かす</label>
   <label class="chk"><input type="checkbox" id="legMeshEnabled">脚を別の脚の手前・奥へ動かす</label>
   <button class="btn" id="clothesAI" disabled>隠れた服をAIで補完</button>
   <output class="note" id="clothesStatus" role="status"></output>
@@ -382,41 +421,31 @@
   <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
   <div class="field"><div class="lab"><label for="blinkGain">まばたきの大きさ</label><output></output></div><input id="blinkGain" type="range" data-k="blinkGain" min="0" max="1" step="0.05" data-fmt="倍"></div>
   <p class="note">頭の骨格があると首が動きます。まばたきには両目の位置を使います。以前の画像は「動き」で骨格を再推定すると目の位置も保存されます。</p>
-  <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p>
-
-  <h3>切り抜きと影</h3>
-  <div class="field"><div class="lab"><label for="edgeBlur">人物の縁のぼかし</label><output></output></div>
+  <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p><h3>切り抜きと影</h3><div class="field"><div class="lab"><label for="edgeBlur">人物の縁のぼかし</label><output></output></div>
     <input id="edgeBlur" type="range" data-k="edgeBlur" min="0" max="2" step="0.1" data-fmt="%"></div>
   <label class="chk"><input type="checkbox" data-k="cutOn">人物を切り抜いて、背景を固定する（「動き」→「切り抜き」で範囲を作った画像）</label>
   <div class="field"><div class="lab"><span>影の濃さ</span><output></output></div>
     <input type="range" data-k="shadow" min="0" max="1" step="0.05"></div>
   <div class="field"><div class="lab"><span>影のぼかし（切り抜いた人物の影の幅）</span><output></output></div>
     <input type="range" data-k="shadowBlur" min="0.5" max="10" step="0.5" data-fmt="%"></div>
-  <p class="note">切り抜いた画像では、人物の後ろに人物の形をぼかした影が付きます（内側ほど暗く、外側へも薄く広がります）。ぼかしの幅は画像の長辺に対する割合です。切り抜いていない画像では、傾けたときに見える段差のすき間を、背景側の縁の色をぼかしながら暗くします。濃さを0にすると暗くしません。</p>
-
-  <h3>画像</h3>
-  <div class="field"><div class="lab"><span>表示用の最大サイズ（長辺）</span></div>
+  <p class="note">切り抜いた画像では、人物の後ろに人物の形をぼかした影が付きます（内側ほど暗く、外側へも薄く広がります）。ぼかしの幅は画像の長辺に対する割合です。切り抜いていない画像では、傾けたときに見える段差のすき間を、背景側の縁の色をぼかしながら暗くします。濃さを0にすると暗くしません。</p></div></details>
+  <details class="task-section"><summary>画像と深度</summary><div><h3>画像</h3><div class="field"><div class="lab"><span>表示用の最大サイズ（長辺）</span></div>
     <select data-k="maxSide"><option value="2048">2048px</option><option value="4096">4096px</option><option value="6144">6144px</option><option value="8192">8192px</option></select></div>
   <div class="field"><div class="lab"><span>描画の細かさ</span></div>
     <select data-k="renderScale"><option value="1">標準（1倍）</option><option value="1.5">高（1.5倍）</option><option value="2">最高（2倍）</option></select></div>
-  <label class="chk"><input type="checkbox" data-k="depthInvert">深度の白黒を反転（黒が手前の深度マップ用）</label>
-
-  <h3>深度の推定（実験）</h3>
-  <div class="field"><div class="lab"><span>方式</span></div>
+  <label class="chk"><input type="checkbox" data-k="depthInvert">深度の白黒を反転（黒が手前の深度マップ用）</label><h3>深度の推定（実験）</h3><div class="field"><div class="lab"><span>方式</span></div>
     <select data-k="estBackend"><option value="auto">自動</option><option value="webgpu-fp16">WebGPU fp16</option><option value="webgpu-fp32">WebGPU fp32</option><option value="wasm-q8">WASM q8（GPUを使わない）</option></select></div>
   <div class="field"><div class="lab"><span>推定の細かさ</span></div>
     <select data-k="estRes"><option value="518">標準（518）</option><option value="700">高精細（700・重い）</option></select></div>
   <p class="note">モデルはDepth Anything V2 Small。初回はモデルのダウンロードがあり、2回目からはブラウザに保存されたものを使います。</p>
-  <button class="btn" id="btnSaveDepth">深度マップを保存</button>
-
-  <h3>その他</h3>
-  <label class="chk"><input type="checkbox" data-k="hud">情報を表示（傾きの角度・fpsなど）</label>
-  <button class="btn" id="btnResetSettings">設定を初期値に戻す</button>
+  <button class="btn" id="btnSaveDepth">深度マップを保存</button></div></details>
+  <details class="task-section"><summary>その他</summary><div><h3>その他</h3><label class="chk"><input type="checkbox" data-k="hud">情報を表示（傾きの角度・fpsなど）</label>
+  <button class="btn" id="btnResetSettings">設定を初期値に戻す</button></div></details>
   <p class="note" id="ver"></p>
 </div>
 
 <script type="module">
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -866,6 +895,7 @@ precision highp float;
 layout(location=0) in vec2 aPos;
 layout(location=1) in vec4 aBones;
 layout(location=2) in vec4 aWeights;
+layout(location=3) in vec4 aJoint;
 uniform highp sampler2D uBaseWarp;
 uniform vec3 uX[10],uY[10];
 uniform bool uArmMesh,uSeparate,uCloth;
@@ -910,8 +940,15 @@ void main() {
       if(uCloth)rest+=w*vec2(dot(uRestX[k],q),dot(uRestY[k],q));
     }
     dest=mix(rigid,joinW>0.01?joined/joinW:rigid,0.83);
+    int first=int(aJoint.x)-1,second=int(aJoint.y)-1;
+    bool collar=aJoint.x>0.5 && (uSurfacePart==first||uSurfacePart==second);
+    if(collar){
+      int fa=first<10?first:(first==10?3:5),fb=second<10?second:(second==10?3:5);
+      vec2 left=vec2(dot(uX[fa],q),dot(uY[fa],q)),right=vec2(dot(uX[fb],q),dot(uY[fb],q));
+      dest=mix(left,right,aJoint.z);
+    }
     if(uCloth)dest+=clamp(base-rest,vec2(-0.018),vec2(0.018));
-    if(uSurfacePart>=10 && abs(uWristTurn)>0.0001){
+    if(uSurfacePart>=10 && !collar && abs(uWristTurn)>0.0001){
       vec2 v=(dest-uWristPivot)*vec2(uMeshAspect,1.0);
       float c=cos(uWristTurn),s=sin(uWristTurn);
       float w=smoothstep(0.006,0.046,length(v));
@@ -960,8 +997,9 @@ void main(){
   if(texture(uMask,vSource).g<0.45) discard;
   if(uSurfacePart>=0){
     ivec2 size=textureSize(uSurfaceOwner,0);
-    int id=int(0.5+255.0*texelFetch(uSurfaceOwner,clamp(ivec2(vSource*vec2(size)),ivec2(0),size-1),0).r)-1;
-    if(id!=uSurfacePart)discard;
+    vec2 owners=texelFetch(uSurfaceOwner,clamp(ivec2(vSource*vec2(size)),ivec2(0),size-1),0).rg;
+    ivec2 ids=ivec2(0.5+255.0*owners)-ivec2(1);
+    if(ids.x!=uSurfacePart && ids.y!=uSurfacePart)discard;
   }
   if(uUnderlayBone>=0){
     ivec2 size=textureSize(uTorsoPatchMask,0);
@@ -2111,8 +2149,10 @@ function doubleTap(x, y) {
   animateTo(z, ax, ay);
 }
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault()));
-document.addEventListener('touchmove', (e) => { if (!e.target.closest('#bar,#panel,#setupGuide,#rigbar,#shelf,#imageChooser,#tiltPreview') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (!e.target.closest('#bar,#panel,#setupGuide,#rigbar,#shelf,#imageChooser,#tiltPreview,#motionTray,#viewTray') && e.target.type !== 'range') e.preventDefault(); }, { passive: false });
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#viewTray').hidden) { toggleViewTray(false); showUI(); return; }
+  if (e.key === 'Escape' && !$('#motionTray').hidden) { toggleMotionTray(false); showUI(); return; }
   if (e.key === 'Escape' && tiltPreview) { stopTiltPreview(); return; }
   if(e.key==='Escape' && layerDemo){endLayerDemo();return;}
   if (!img || !$('#shelf').hidden || e.target.closest('input, select')) return;
@@ -2350,35 +2390,81 @@ function surfaceOwnership(ids,w,h,W){
   }
   return result;
 }
-function surfaceFaces(owners,w,h,cols,rows){
+// 対で動く骨格上の接続だけをつなぐ。画面内でたまたま触れた左右の腕や脚は結ばない。
+const surfaceJoints=[[0,1,'neck'],[0,2,'shoA'],[2,3,'elbA'],[3,10,'handA'],
+  [0,4,'shoB'],[4,5,'elbB'],[5,11,'handB'],[0,6,'hipA'],[6,7,'kneeA'],[0,8,'hipB'],[8,9,'kneeB']];
+function surfaceCollars(owners,w,h,W){
+  const spec=surfaceJoints.map(([a,b,j])=>{
+    // 前腕と手の境界は素材上では手首より少し手前。
+    const B=W.g.P[j],A=j.startsWith('hand')?W.g.P[BONES[surfaceBone(b)].a]:B;
+    const at=[A[0]+(B[0]-A[0])*.86,A[1]+(B[1]-A[1])*.86];
+    return {a,b,at,r:clamp(W.g.T*(j.startsWith('hand')?.16:.27),.022,.098)};
+  });
+  const byPair=new Int8Array(SURFACE_COUNT*SURFACE_COUNT).fill(-1);
+  spec.forEach(({a,b},i)=>{byPair[a*SURFACE_COUNT+b]=byPair[b*SURFACE_COUNT+a]=i});
+  const secondary=new Int16Array(w*h).fill(-1),contacts=new Int8Array(w*h).fill(-1);
+  for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k++){
+    const owner=owners[k];if(owner<0)continue;
+    const u=(x+.5)*W.asp/w,v=(y+.5)/h;
+    let best=Infinity;
+    for(let j=Math.max(0,y-1);j<=Math.min(h-1,y+1);j++)for(let i=Math.max(0,x-1);i<=Math.min(w-1,x+1);i++){
+      const other=owners[j*w+i];if(other<0||other===owner)continue;
+      const pair=byPair[owner*SURFACE_COUNT+other];if(pair<0)continue;
+      const s=spec[pair],d=((u-s.at[0])**2+(v-s.at[1])**2)/s.r**2;
+      if(d>=1||d>=best)continue;
+      contacts[k]=pair;secondary[k]=other;best=d;
+    }
+  }
+  return {spec,secondary,contacts,aspect:W.asp};
+}
+function bindJointCell(vertices,best,at,mask,collars,cols,rows){
+  if(!mask)return;
+  const x=(at%cols)/(cols-1)*collars.aspect,y=Math.floor(at/cols)/(rows-1);
+  for(let p=0;mask;p++,mask>>=1)if(mask&1){
+    const s=collars.spec[p],d=((x-s.at[0])**2+(y-s.at[1])**2)/s.r**2;
+    if(d>=best[at])continue;
+    best[at]=d;
+    // どちらの面から呼ばれても、この頂点では同じ姿勢。深度は部位ごとのまま。
+    vertices.set([s.a+1,s.b+1,.5,1],at*4);
+  }
+}
+
+function surfaceFaces(owners,w,h,cols,rows,collars=null){
   // 同じセルが2部位をまたぐときは両方の面に含める。最終的な切り分けは原画のマスクで行う。
   const lists=Array.from({length:SURFACE_COUNT},()=>[]);
+  const jointVertices=new Float32Array(cols*rows*4),bestJoint=new Float32Array(cols*rows).fill(Infinity);
   for(let j=0;j<rows-1;j++)for(let i=0;i<cols-1;i++){
     const x0=Math.max(0,Math.floor(i*w/(cols-1))-1),y0=Math.max(0,Math.floor(j*h/(rows-1))-1);
     const x1=Math.min(w-1,Math.ceil((i+1)*w/(cols-1))),y1=Math.min(h-1,Math.ceil((j+1)*h/(rows-1)));
-    let bits=0;
+    let bits=0,joints=0;
     for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
-      const p=owners[y*w+x];if(p>=0)bits|=1<<p;
+      const k=y*w+x,p=owners[k];if(p>=0)bits|=1<<p;
+      if(collars && collars.contacts[k]>=0){
+        joints|=1<<collars.contacts[k];bits|=1<<collars.secondary[k];
+      }
     }
     const a=j*cols+i;
+    if(joints)for(const v of [a,a+1,a+cols,a+cols+1])bindJointCell(jointVertices,bestJoint,v,joints,collars,cols,rows);
     for(let p=0;bits;p++,bits>>=1)if(bits&1)lists[p].push(a,a+1,a+cols,a+1,a+cols+1,a+cols);
   }
   const ranges=[];let n=0;
   for(let p=0;p<lists.length;p++)if(lists[p].length){ranges.push({part:p,count:lists[p].length,offset:n*2});n+=lists[p].length;}
   const indices=new Uint16Array(n);
   for(const r of ranges)indices.set(lists[r.part],r.offset/2);
-  return {ranges,indices};
+  return {ranges,indices,jointVertices};
 }
 function prepareSurfaces(W,r){
-  const owners=surfaceOwnership(r.ids,r.w,r.h,W);
+  const owners=surfaceOwnership(r.ids,r.w,r.h,W),collars=surfaceCollars(owners,r.w,r.h,W);
   const pixels=new Uint8Array(owners.length*4);
-  owners.forEach((id,i)=>{pixels[4*i]=id+1;pixels[4*i+3]=255;});
+  owners.forEach((id,i)=>{pixels[4*i]=id+1;pixels[4*i+1]=collars.secondary[i]+1;pixels[4*i+3]=255;});
   const atlas=rawTex(pixels,r.w,r.h);
-  const {ranges,indices}=surfaceFaces(owners,r.w,r.h,r.cols,r.rows);
-  const buffer=gl.createBuffer();
+  const {ranges,indices,jointVertices}=surfaceFaces(owners,r.w,r.h,r.cols,r.rows,collars);
+  const buffer=gl.createBuffer(),joints=gl.createBuffer();
   gl.bindVertexArray(r.vao);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffer);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,joints);gl.bufferData(gl.ARRAY_BUFFER,jointVertices,gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.FLOAT,false,16,0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,r.indices);gl.bindVertexArray(vao);
-  return {atlas,buffer,ranges,owners};
+  return {atlas,buffer,joints,ranges,owners};
 }
 function initSurfaceDepth(W,r){
   const {P,T}=W.g;
@@ -2412,7 +2498,9 @@ function endLayerDemo(){
   layerDemo=null;
   const r=rigW?.pieces;
   if(!rig?.layered?.on && r?.surface){
-    gl.deleteTexture(r.surface.atlas);gl.deleteBuffer(r.surface.buffer);r.surface=null;
+    gl.bindVertexArray(r.vao);gl.disableVertexAttribArray(3);
+    gl.bindBuffer(gl.ARRAY_BUFFER,r.vertices);gl.vertexAttribPointer(3,2,gl.FLOAT,false,40,0);gl.bindVertexArray(vao);
+    gl.deleteTexture(r.surface.atlas);gl.deleteBuffer(r.surface.buffer);gl.deleteBuffer(r.surface.joints);r.surface=null;
   }
   phys.active=false;dirty=true;syncLayerControls();
 }
@@ -2446,6 +2534,8 @@ function moveLayerDemo(W,dt){
 function syncLayerControls(){
   const ready=layeredReady(),enabled=!!rig?.layered?.on;
   $('#layerEnabled').disabled=!ready;$('#layerEnabled').checked=enabled;
+  $('#motionPrereq').textContent=!ready?'人物を作る → 切り抜きと胴の骨格を準備してください。':
+    (!S.rigOn||naturalView())?'「動く写真」で揺れを有効にすると使えます。':'同じ作品の設定は、この端末に残ります。';
   $('#layerFields').hidden=!enabled||!ready;
   const z=Number(rig?.layered?.z?.[selectedSurface])||0;
   $('#layerOffset').value=z;
@@ -3082,7 +3172,7 @@ function makeComp(mat, cells, cv, GW, GH, asp, n) {
 }
 // 格子の各点が、どの骨にどれだけ付いて動くか（骨から離れるほど動かない）と、塗った範囲の揺れ方を先に計算しておく
 function buildWeights() {
-  if (rigW?.pieces) { const r=rigW.pieces; if(r.surface){gl.deleteTexture(r.surface.atlas);gl.deleteBuffer(r.surface.buffer);} gl.deleteFramebuffer(r.fb); if(r.depthBuffer)gl.deleteRenderbuffer(r.depthBuffer);if(r.torsoPatch)gl.deleteTexture(r.torsoPatch);gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
+  if (rigW?.pieces) { const r=rigW.pieces; if(r.surface){gl.deleteTexture(r.surface.atlas);gl.deleteBuffer(r.surface.buffer);gl.deleteBuffer(r.surface.joints);} gl.deleteFramebuffer(r.fb); if(r.depthBuffer)gl.deleteRenderbuffer(r.depthBuffer);if(r.torsoPatch)gl.deleteTexture(r.torsoPatch);gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
   rigW = null;
   if(!clothesBusy)$('#clothesStatus').textContent='';
   if (!img || (!rig && !mask && !cut)) return;
@@ -5441,7 +5531,14 @@ function updateRigBar() {
   $('#pinTools').hidden=editMode!=='bone' || !pinEditing || !rig || !cut;
   $('#pinRemove').disabled=pinSelected<0;
   if(pinSelected<0)$('#pinMode').value='position';
-  document.querySelectorAll('[data-emode]').forEach((b) => b.classList.toggle('on', b.dataset.emode === editMode));
+  document.querySelectorAll('[data-emode]').forEach((b) => {
+    const on = b.dataset.emode === editMode;
+    b.classList.toggle('on',on);
+    b.setAttribute('aria-pressed',String(on));
+  });
+  const tools={cut:'切り抜き',bone:'骨格',arrows:'動点',head:'頭部',eyes:'目',mouth:'口',paint:'揺れる範囲'};
+  const note=editMode==='arrows'&&!rig?'先に骨格を作ってください。':editMode==='bone'&&!cut?'切り抜きから始めると輪郭を保ちやすくなります。':'';
+  $('#editorToolStatus').textContent = 'いまの道具：'+(tools[editMode]||'編集')+(note?' ／ '+note:'');
   document.querySelectorAll('[data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === brush.mat));
   document.querySelectorAll('[data-cmat]').forEach((b) => b.classList.toggle('on', b.dataset.cmat === brush.cmat));
   $('#arrowTools').hidden=editMode!=='arrows';
@@ -5511,7 +5608,7 @@ function endRigEdit(apply = true) {
     const [ax, ay] = clampCenter(p.ax, p.ay, p.zoom); animateTo(p.zoom, ax, ay);
   } else { anim = null; view.zoom = p.zoom; [view.ax, view.ay] = clampCenter(p.ax, p.ay, p.zoom); }
   if (setup.editing) {
-    if (apply && setup.active && ((setup.step === 2 && rig) || (setup.step === 3 && cut))) setup.step++;
+    if (apply && setup.active && ((setup.step === 3 && rig) || (setup.step === 2 && cut))) setup.step++;
     setup.editing = false; renderSetup();
   }
   updateUI(); dirty = true;
@@ -5522,7 +5619,7 @@ function endRigEdit(apply = true) {
 // ======================================================================
 let uiTimer = 0;
 const setup = { src:null, key:'', step:0, active:false, editing:false, checking:false };
-const setupTitles = ['深度マップ','焦点の調整','骨格','人物の切り抜き','初期設定の確認'];
+const setupTitles = ['深度マップ','焦点の調整','人物の切り抜き','骨格','動作確認'];
 let setupDB;
 function depthStore() {
   setupDB ||= new Promise((resolve,reject) => {
@@ -5878,12 +5975,21 @@ function renderSetup() {
   document.body.classList.toggle('setup-open',show);
   if (!show) return;
   const n = setup.step;
+  const ready = {depth: !!depth, cut: !!cut, rig: !!rig, play: n === 4};
+  const step = ['depth','depth','cut','rig','play'][n];
+  const labels = {depth:'深度',cut:'切り抜き',rig:'骨格',play:'動作確認'};
+  for (const item of document.querySelectorAll('#setupReadiness [data-ready]')) {
+    const k = item.dataset.ready;
+    item.textContent = labels[k] + (ready[k] ? ' ✓' : '');
+    if(k === step) item.setAttribute('aria-current','step');
+    else item.removeAttribute('aria-current');
+  }
   $('#setupTitle').textContent = `${n+1} / 5　${setupTitles[n]}`;
   const status = [
     setup.checking ? '端末に保存した深度マップを確認中' : depth ? '深度マップを読込済み' : '深度マップを選ぶか、端末で推定できます',
     '手前・奥のずれが気になるときは焦点を動かします',
-    rig ? '骨格は設定済みです' : '人物の骨格を推定して点を調整できます',
     cut ? '切り抜きは設定済みです' : depth ? '深度から作り、境目やブラシで調整できます' : 'ブラシで人物を指定できます',
+    rig ? '骨格は設定済みです' : '人物の骨格を推定して点を調整できます',
     [depth?'深度あり':'深度なし',rig?'骨格あり':'骨格なし',cut?'切り抜きあり':'切り抜きなし'].join(' ／ '),
   ];
   $('#setupStatus').textContent = status[n];
@@ -5891,18 +5997,21 @@ function renderSetup() {
   $('#setupFocal').hidden = n !== 1;
   $('#btnSetupPrev').disabled = n === 0;
   $('#btnSetupEdit').hidden = n !== 2 && n !== 3;
-  $('#btnSetupEdit').textContent = n === 2 && !rig ? '骨格を推定・調整' : '調整する';
-  $('#btnSetupNext').textContent = n === 4 ? '閲覧を始める' : n === 0 && !depth || n === 2 && !rig || n === 3 && !cut ? 'スキップ' : '次へ';
+  $('#btnSetupEdit').textContent = n === 3 && !rig ? '骨格を推定・調整' : '調整する';
+  $('#btnSetupNext').textContent = n === 4 ? '閲覧を始める' : n === 0 && !depth || n === 3 && !rig || n === 2 && !cut ? 'スキップ' : '次へ';
   syncFocalControls();
 }
 function showUI() {
   document.body.classList.remove('ui-hidden'); clearTimeout(uiTimer);
-  uiTimer = setTimeout(() => { if (img && !$('#panel').classList.contains('open')) document.body.classList.add('ui-hidden'); }, 4000);
+  uiTimer = setTimeout(() => { if (img && $('#motionTray').hidden && $('#viewTray').hidden && !$('#panel').classList.contains('open')) document.body.classList.add('ui-hidden'); }, 4000);
 }
-function toggleUI() { if (document.body.classList.contains('ui-hidden')) showUI(); else { clearTimeout(uiTimer); document.body.classList.add('ui-hidden'); } }
+function toggleUI() {
+  if (document.body.classList.contains('ui-hidden')) showUI();
+  else { toggleViewTray(false);toggleMotionTray(false);clearTimeout(uiTimer);document.body.classList.add('ui-hidden'); }
+}
 function openPanel() { syncBackgroundPlate();$('#panel').classList.add('open'); $('#btnSettings').setAttribute('aria-expanded','true');clearTimeout(uiTimer); document.body.classList.remove('ui-hidden'); }
 function closePanel() { $('#panel').classList.remove('open'); $('#btnSettings').setAttribute('aria-expanded','false');showUI(); }
-function enterViewer() { $('#start').hidden = true; $('#bar').hidden = false; showUI(); }
+function enterViewer() { $('#start').hidden = true; $('#bar').hidden = false; $('#showTaskMenu').hidden = false; showUI(); }
 let toastTimer = 0;
 function toast(t, ms = 2400) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), ms); }
 const unsavedParts = new Set();
@@ -5960,9 +6069,9 @@ $('#btnSetupNext').addEventListener('click',() => {
 });
 $('#btnSetupEdit').addEventListener('click',() => {
   setup.editing = true;
-  openRigEdit(); setEditMode(setup.step === 2 ? 'bone' : 'cut');
-  if (setup.step === 2 && !rig) autoRig();
-  if (setup.step === 3 && !cut && depth) applyAutoCut(null,false);
+  openRigEdit(); setEditMode(setup.step === 3 ? 'bone' : 'cut');
+  if (setup.step === 3 && !rig) autoRig();
+  if (setup.step === 2 && !cut && depth) applyAutoCut(null,false);
 });
 $('#setupAutoFocal').addEventListener('change',e => {
   const input = $('[data-k="focalAuto"]'); input.checked = e.target.checked; input.dispatchEvent(new Event('input'));
@@ -5980,6 +6089,35 @@ $('#btnBegin').addEventListener('click', () => {
 $('#btnSample').addEventListener('click', loadSample);
 $('#btnSampleChar').addEventListener('click', loadCharSample);
 $('#btnRig').addEventListener('click', () => (rigEdit ? endRigEdit(true) : openRigEdit()));
+function toggleViewTray(force) {
+  const tray=$('#viewTray'),open=force??tray.hidden;
+  tray.hidden=!open;
+  $('#viewMode').setAttribute('aria-expanded',String(open));
+  if(open){
+    toggleMotionTray(false);
+    if ($('#panel').classList.contains('open')) closePanel();
+    showUI();clearTimeout(uiTimer);
+  }
+}
+function toggleMotionTray(force) {
+  const tray = $('#motionTray');
+  const open = force ?? tray.hidden;
+  tray.hidden = !open;
+  $('#motionMode').setAttribute('aria-expanded',String(open));
+  const dock=$(open?'#motionDepthDock':'#viewerDepthDock');
+  if($('#armDepthControls').parentElement!==dock)dock.append($('#armDepthControls'));
+  if(open) { toggleViewTray(false); if ($('#panel').classList.contains('open')) closePanel(); showUI(); clearTimeout(uiTimer); }
+}
+$('#motionMode').addEventListener('click',()=>toggleMotionTray());
+$('#closeMotionTray').addEventListener('click',()=>{toggleMotionTray(false);showUI();});
+$('#createMode').addEventListener('click',()=>{toggleViewTray(false);toggleMotionTray(false);showSetup();});
+$('#btnSettings').addEventListener('click',()=>{toggleMotionTray(false);toggleViewTray(false);});
+for(const id of ['btnRig','tiltStart']) $('#'+id).addEventListener('click',()=>toggleMotionTray(false),true);
+$('#showTaskMenu').addEventListener('click',showUI);
+$('#viewMode').addEventListener('click',() => {if(img)toggleViewTray();});
+$('#viewClean').addEventListener('click',()=>{
+  toggleViewTray(false);clearTimeout(uiTimer);document.body.classList.add('ui-hidden');
+});
 $('#btnRigDone').addEventListener('click', () => {
   endRigEdit(true);
   if (editMode !== 'eyes' && editMode !== 'mouth') toast(rig || mask ? '傾けたり、本体を揺すったりすると揺れます' : '骨格も揺れる範囲もないので、揺れません', 3000);
@@ -6318,7 +6456,7 @@ async function applyShelf(archive){
       gl.deleteTexture(img.tex);
       img=null;depth=null;imgKey='';motionReady=null;backgroundPlate=null;
       mask=rig=anim=null;buildWeights();maskUndo=[];setup.src=null;closeSetup();resetPhys();
-      $('#start').hidden=false;$('#bar').hidden=true;updateUI();
+      $('#start').hidden=false;$('#bar').hidden=true;$('#showTaskMenu').hidden=true;updateUI();
     }
     leaveReview();await showShelf();
   }finally{$('#shelf').inert=false;}

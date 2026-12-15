@@ -22,7 +22,7 @@ function setup(){
   const r={x:new Float32Array(30),y:new Float32Array(30),axis:new Float32Array(40),meshDepth:new Float32Array(40),restX:new Float32Array(30),restY:new Float32Array(30),base:new Float64Array(60),pins:[],torsoPatch:null,count:30,encoding:[0,1]};
   const W={g:{P,T:.26},asp:1,A,idx:true,pieces:r,comps:[]};const rigW=W;
   const nodes={};function $(id){return nodes[id]??={classList:{toggle(){}},setAttribute(){}}}
-  function stopTiltPreview(){}function makePull(){return {arm:null}}function toast(){}
+  function naturalView(){return false}function stopTiltPreview(){}function makePull(){return {arm:null}}function toast(){}
   const vao={},cut={w:32,h:32},layer={tex:{}},warpTex={},pieceProg={p:{},u:new Proxy({},{get:(_,k)=>k})};
   function makeClothesPatch(){return null}function restoreClothesPatch(){}
   function boneAffines(){}function updatePinUniforms(){}
@@ -30,7 +30,7 @@ function setup(){
   const gl=new Proxy({isEnabled:()=>false,drawElements:()=>queue.push({part,bias}),uniform1i:(k,v)=>{if(k==='uSurfacePart')part=v},uniform1f:(k,v)=>{if(k==='uSurfaceBias')bias=v},enable:k=>queue.push(k),disable:()=>{}},{get:(t,k)=>k in t?t[k]:typeof k==='string'&&k.toUpperCase()===k?k:(()=>({}))});
   `;
   return new Function(model+lib+arms+draw+saves+`
-  return {surfaceOwnership,surfaceFaces,initSurfaceDepth,solveArmMesh,layerDemoPose,startLayerDemo,endLayerDemo,moveLayerDemo,layerProfile,surfaceBias,drawBonePieces,
+  return {surfaceOwnership,surfaceCollars,surfaceFaces,initSurfaceDepth,solveArmMesh,layerDemoPose,startLayerDemo,endLayerDemo,moveLayerDemo,layerProfile,surfaceBias,drawBonePieces,
     P,W,r,get rig(){return rig},clear(){queue=[]},get queue(){return queue},
     saveRig,loadRig,get demo(){return layerDemo},get pull(){return pull}};
   `)();
@@ -78,4 +78,24 @@ test('old saved rigs stay unchanged and per-work front/back choices survive save
   assert.equal(w.layered.on,true);assert.equal(w.layered.z.length,12);
   assert.deepEqual(w.layered.z.slice(0,5),[98,-100,0,0,40]);
   assert.deepEqual(w.j,x.rig.j);
+});
+
+test('elbow, wrist and knee boundaries have coincident canonical vertices with a local overlap only',()=>{
+  const x=setup(),w=100,h=100,cols=51,rows=51;
+  for(const [a,b,j] of [[2,3,'elbA'],[3,10,'handA'],[6,7,'kneeA']]){
+    const uv=x.P[j],ids=new Int16Array(w*h).fill(-1),centerY=j==='handA'?x.P.elbA[1]+(uv[1]-x.P.elbA[1])*.86:uv[1];
+    for(let y=0;y<h;y++)for(let c=0;c<w;c++)if(Math.abs((c+.5)/w-uv[0])<.045&&Math.abs((y+.5)/h-centerY)<.035)ids[y*w+c]=((y+.5)/h<centerY?a:b);
+    const collar=x.surfaceCollars(ids,w,h,x.W),mesh=x.surfaceFaces(ids,w,h,cols,rows,collar);
+    assert.ok(collar.secondary.some(v=>v===a)&&collar.secondary.some(v=>v===b));
+    assert.ok(collar.secondary.every((v,i)=>v<0 || ids[i]>=0),'never grows into the transparent background');
+    const vertices=[];
+    for(let i=0;i<mesh.jointVertices.length;i+=4)if(mesh.jointVertices[i])vertices.push([...mesh.jointVertices.slice(i,i+4)]);
+    assert.ok(vertices.length>=4);
+    assert.ok(vertices.every(v=>v[0]===a+1&&v[1]===b+1&&v[2]===.5&&v[3]===1));
+  }
+});
+test('crossing unrelated arms are not stitched together',()=>{
+  const x=setup(),ids=new Int16Array(64).fill(2);ids.fill(5,32);
+  const c=x.surfaceCollars(ids,8,8,x.W);
+  assert.ok(c.secondary.every(p=>p===-1));assert.ok(c.contacts.every(p=>p===-1));
 });
