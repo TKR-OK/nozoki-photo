@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const html=readFileSync(new URL('../legacy.html',import.meta.url),'utf8');
 function between(a,b){const start=html.indexOf(a),end=html.indexOf(b,start+1);assert.ok(start>=0&&end>start,a);return html.slice(start,end);}
 const lib=between('const surfaceNames=', 'function syncArmControls(');
 const arms=between('function solveArmMesh(', 'function drawBonePieces(');

@@ -1,0 +1,224 @@
+// Continuous front shell. The colour at a grazing angle is a separate
+// prefiltered, foreground-only estimate; no back-plane or grey fill.
+const vertex = `#version 300 es
+layout(location=0) in vec3 rest;
+layout(location=1) in vec3 displacement;
+layout(location=2) in vec3 normal;
+uniform vec2 size, scale, center, pan;
+uniform float thickness;
+uniform vec2 rot;
+out vec2 uv;
+out vec3 N;
+out float push;
+void main() {
+  vec3 p = rest + displacement;
+  float index = float(gl_VertexID);
+  uv = (vec2(mod(index,size.x),floor(index/size.x))+.5)/size;
+  push = dot(vec2(displacement.z*thickness,-displacement.x),rot);
+  p.xy -= (size-1.)*.5;
+  p.z *= thickness;
+  float rx = dot(p.xz,rot);
+  float rz = dot(p.zx,rot*vec2(1.,-1.));
+  gl_Position = vec4((vec2(rx,p.y)-center)*scale+pan, -rz/1024., 1.);
+  N = normalize(normal * vec3(thickness,thickness,1.));
+}`;
+const fragment = `#version 300 es
+precision highp float;
+in vec2 uv;
+in vec3 N;
+in float push;
+uniform float density;
+uniform sampler2D original, estimate;
+uniform vec2 rot;
+uniform bool clay;
+out vec4 result;
+void main() {
+  vec3 n = normalize(N);
+  vec3 viewN = vec3(dot(n.xz,rot), n.y, dot(n.zx,rot*vec2(1.,-1.)));
+  // Deformation gradient: an inward press is visible even head-on.
+  vec2 slope=clamp(vec2(-dFdx(push),dFdy(push))*density,vec2(-.55),vec2(.55));
+  float facing=abs(viewN.z);
+  vec3 baseN=viewN;
+  viewN=normalize(viewN+vec3(slope*facing,0.));
+  vec3 light = normalize(vec3(-.54,-.65,.76));
+  float wrap = dot(light,viewN);
+  float rim = pow(1.-abs(viewN.z), 3.);
+  float side = abs(rot.y);
+  float oblique = smoothstep(.2,.95,side);
+  vec4 texel=texture(original,uv);
+  vec3 local = texture(estimate,uv).rgb;
+  vec3 colour = mix(local,texel.rgb,smoothstep(.18,.95,texel.a));
+  float filterWeight = oblique * (1.-smoothstep(.05,.72,n.z));
+  colour = mix(colour,local,.9*filterWeight);
+  float shade = .79+.25*wrap+.08*max(0.,viewN.z);
+  vec3 lit = colour * mix(1.+.5*dot(viewN-baseN,light),shade,oblique) + vec3(.06,.08,.11)*rim*oblique;
+  if(clay){
+    lit = vec3(.66,.65,.88)*(.76+.39*wrap)+vec3(.15,.14,.19)*rim;
+  }
+  result=vec4(lit,1.);
+}`;
+
+function field({w,h,z,mask,rgba}) {
+  let positions = new Float32Array(w*h*3), normal = new Float32Array(w*h*3);
+  const indices = [], estimate = new Uint8Array(w*h*4);
+  const on = i=>mask[i]>=128;
+  let zMax = 0;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=y*w+x;
+    if(!on(i))continue;
+    positions.set([x,y,z[i]],i*3);
+    zMax=Math.max(zMax,z[i]);
+    let r=0,g=0,b=0,m=0;
+    for(let j=Math.max(0,y-4);j<=Math.min(h-1,y+4);j++)
+      for(let k=Math.max(0,x-4);k<=Math.min(w-1,x+4);k++){
+        const t=j*w+k;
+        if(!on(t))continue;
+        const a=rgba[t*4+3]/(2+(j-y)**2+(k-x)**2);
+        r+=rgba[t*4]*a;g+=rgba[t*4+1]*a;b+=rgba[t*4+2]*a;m+=a;
+      }
+    estimate.set([r/m,g/m,b/m,255],4*i);
+    // Least-squares tangents over a small, one-sided stencil at the rim.
+    let sx=0,sy=0,sxx=0,syy=0,sxy=0;
+    for(let v=-2;v<=2;v++)for(let u=-2;u<=2;u++){
+      if(x+u<0||x+u>=w||y+v<0||y+v>=h||!(u||v))continue;
+      const j=i+v*w+u;
+      if(!on(j))continue;
+      const weight=1/(u*u+v*v);
+      sx+=u*(z[j]-z[i])*weight;sy+=v*(z[j]-z[i])*weight;
+      sxx+=u*u*weight;syy+=v*v*weight;sxy+=u*v*weight;
+    }
+    const det=sxx*syy-sxy*sxy;
+    normal.set(det>.001?[(sy*sxy-sx*syy)/det,(sx*sxy-sy*sxx)/det,1]:[0,0,1],i*3);
+  }
+  // Adaptive diagonals for the last half cell; only actual foreground
+  // vertices are ever used. All incident faces share their vertices.
+  for(let y=0;y<h-1;y++)for(let x=0;x<w-1;x++){
+    const a=y*w+x,b=a+1,c=a+w,d=c+1;
+    if(on(a)&&on(d)&&(!on(b)||!on(c)||Math.abs(z[a]-z[d])<=Math.abs(z[b]-z[c]))){
+      if(on(b))indices.push(a,b,d); if(on(c))indices.push(a,d,c);
+    }else if(on(b)&&on(c)){
+      if(on(a))indices.push(a,b,c); if(on(d))indices.push(c,b,d);
+    }
+  }
+  // Boundary-only fairing follows actual connected triangle edges. UVs
+  // remain attached to their source pixels, never to a neighbouring part.
+  const boundary=new Map();
+  function edge(a,b){
+    const key=Math.min(a,b)*w*h+Math.max(a,b);
+    if(boundary.has(key))boundary.delete(key);else boundary.set(key,[a,b]);
+  }
+  for(let j=0;j<indices.length;j+=3){
+    const a=indices[j],b=indices[j+1],c=indices[j+2];
+    edge(a,b);edge(b,c);edge(c,a);
+  }
+  const rim=new Map();
+  for(const [a,b] of boundary.values()){
+    for(const [i,j] of [[a,b],[b,a]]){
+      if(!rim.has(i))rim.set(i,[]);
+      rim.get(i).push(j);
+    }
+  }
+  for(let pass=0;pass<3;pass++){
+    const old=positions.slice();
+    for(const [i,links] of rim)if(links.length===2){
+      const [a,b]=links;
+      for(let k=0;k<2;k++)positions[i*3+k]=.5*old[i*3+k]+.25*(old[a*3+k]+old[b*3+k]);
+    }
+  }
+  return {positions,normal,estimate,indices:new Uint32Array(indices),zMax};
+}
+
+export function renderer(canvas){
+  const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,depth:true,premultipliedAlpha:true});
+  if(!gl)throw Error('WebGL 2 非対応です。Safari の標準設定でお試しください。');
+  const program=gl.createProgram();
+  for(const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
+    const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);
+    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program,shader);
+  }
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
+  const loc=s=>gl.getUniformLocation(program,s);
+  const density=loc("density");
+  const [size,scale,center,pan,rot,thick,clay]=['size','scale','center','pan','rot','thickness','clay'].map(loc);
+  const buffers=[0,1,2].map(i=>{
+    const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i,3,gl.FLOAT,false,0,0);return b;
+  });
+  const index=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
+  const maps=['original','estimate'].map((name,i)=>{
+    const texture=gl.createTexture();gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,i?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
+    gl.uniform1i(loc(name),i);
+    return texture;
+  });
+  let shape, source, camera;
+  function upload(data){
+    const next=field(data);
+    if(!next.indices.length)throw Error('輪郭が小さすぎます。被写体を広く塗ってください。');
+    shape=next;source=data;
+    gl.uniform2f(size,data.w,data.h);
+    for(const [i,buffer] of buffers.entries()){
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      gl.bufferData(gl.ARRAY_BUFFER,[shape.positions,data.elastic.offset,shape.normal][i],i===1?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+    }
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,shape.indices,gl.STATIC_DRAW);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,data.source);gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,data.w,data.h,0,gl.RGBA,gl.UNSIGNED_BYTE,shape.estimate);
+  }
+  function draw(view){
+    if(!shape)return;
+    const {clientWidth:W,clientHeight:H}=canvas;
+    if(!W||!H)return;
+    const ratio=Math.min(devicePixelRatio,2,2000/Math.max(W,H));
+    if(canvas.width!==Math.round(W*ratio)||canvas.height!==Math.round(H*ratio)){
+      canvas.width=Math.round(W*ratio);canvas.height=Math.round(H*ratio);
+      gl.viewport(0,0,canvas.width,canvas.height);
+    }
+    const radians=view.angle*Math.PI/180,C=Math.cos(radians),S=Math.sin(radians);
+    const fit=Math.min(W/source.w,H/source.h)*.95*view.zoom;
+    const cx=shape.zMax*.5*S*view.thickness;
+    camera={C,S,fit,cx,ox:W/2+view.x,oy:H/2+view.y,thickness:view.thickness};
+    gl.uniform1f(density,fit*ratio);gl.uniform2f(scale,2*fit/W,-2*fit/H);gl.uniform2f(center,cx,0);
+    gl.uniform2f(pan,2*view.x/W,-2*view.y/H);
+    gl.uniform2f(rot,C,S);gl.uniform1f(thick,view.thickness);gl.uniform1i(clay,view.clay?1:0);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffers[1]);gl.bufferSubData(gl.ARRAY_BUFFER,0,source.elastic.offset);
+    gl.drawElements(gl.TRIANGLES,shape.indices.length,gl.UNSIGNED_INT,0);
+  }
+  // Ray/triangle hit testing matches the exact deformed orthographic surface.
+  function hit(x,y){
+    if(!camera)return null;
+    const {w,h,elastic:{offset}}=source, {C,S,fit,cx,ox,oy,thickness}=camera;
+    const tx=(x-ox)/fit+cx,ty=(y-oy)/fit;
+    const {positions:P,indices:I}=shape;
+    let front=-Infinity,result=null;
+    const project=i=>{
+      const j=3*i,a=P[j]+offset[j]-(w-1)/2,b=(P[j+2]+offset[j+2])*thickness;
+      return [C*a+S*b,P[j+1]+offset[j+1]-(h-1)/2,C*b-S*a];
+    };
+    for(let i=0;i<I.length;i+=3){
+      const a=I[i],b=I[i+1],c=I[i+2];
+      if(Math.abs(P[a*3+1]-ty-(h-1)/2)>Math.max(w,h)*.22+2)continue;
+      const A=project(a),B=project(b),D=project(c);
+      const ux=B[0]-A[0],uy=B[1]-A[1],vx=D[0]-A[0],vy=D[1]-A[1];
+      const den=ux*vy-uy*vx,dx=tx-A[0],dy=ty-A[1];
+      if(Math.abs(den)<1e-7)continue;
+      const u=(dx*vy-dy*vx)/den,v=(ux*dy-uy*dx)/den;
+      if(u<0||v<0||u+v>1)continue;
+      const f=A[2]*(1-u-v)+B[2]*u+D[2]*v;
+      if(f>front){
+        const at=k=>{const get=i=>k?Math.floor(i/w):i%w;return get(a)*(1-u-v)+get(b)*u+get(c)*v;};
+        front=f;result={x:at(0),y:at(1),fit,C,S};
+      }
+    }
+    return result;
+  }
+  return {upload,draw,hit};
+}

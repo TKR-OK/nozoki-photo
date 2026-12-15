@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const html = readFileSync(new URL('../legacy.html', import.meta.url), 'utf8');
 function block(a,b) {
   const start = html.indexOf(a), end = html.indexOf(b,start+1);
   assert.ok(start >= 0 && end > start, a);

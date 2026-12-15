@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const html=readFileSync(new URL('../legacy.html',import.meta.url),'utf8');
 const take=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b));
 const {mogeCrop,decodeMogeOutputs,deriveMogeDepth,mogeWorker}=new Function(take('const MOGE_SIZE=', 'let volumeAiJob=null')+'return {mogeCrop,decodeMogeOutputs,deriveMogeDepth,mogeWorker}')();
 function sample(size=32) {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Worker as Thread} from 'node:worker_threads';
-const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const html=readFileSync(new URL('../legacy.html',import.meta.url),'utf8');
 const block=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i+1);assert.ok(i>=0&&j>i);return html.slice(i,j);};
 const init=new Function(block('function createPoseWorkerClient(','let poseJob=null;')+'return createPoseWorkerClient;')();
 const input=()=>({width:10,height:10,pixels:new ArrayBuffer(400)});

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const html=readFileSync(new URL('../legacy.html',import.meta.url),'utf8');
 function span(a,b){const i=html.indexOf(a),j=html.indexOf(b,i+a.length);assert.ok(i>=0&&j>i);return html.slice(i,j);}
 const soft=span('const FLEX_SIZE=','async function restoreFlex');
 const calc=span('function volumeSpringStep','function createVolumeRenderer');

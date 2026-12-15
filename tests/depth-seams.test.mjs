@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const html=readFileSync(new URL('../legacy.html',import.meta.url),'utf8');
 const part=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)+a.length));
 const {infer,repair,filter}=new Function(part('function depthFeather','const MOGE_RT=')+'return {infer:deriveMogeDepth,repair:repairDepthSeams,filter:depthDeband}')();
 function sample(scene){
