@@ -212,7 +212,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.14.0</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.14.1</small></h1>
   <p>写真を傾けて見る、被写体の前半面を作って横から見る。</p>
   <div class="row" id="startStep1"><button class="btn" id="btnBegin">傾きを使う（任意）</button></div>
   <div class="row" id="startStep2"><button class="btn primary" id="btnVolumeSample" type="button" aria-haspopup="dialog">立体サンプル</button>
@@ -529,7 +529,7 @@
   </div>
 </dialog>
 <script type="module">
-const VERSION = '0.14.0';
+const VERSION = '0.14.1';
 const CHARACTER_TOOLS_ENABLED = true;
 // 旧部位分割は関節・接触の割れのため無効。保存データは残す。
 const SEGMENTED_PUPPET_ENABLED = false;
@@ -2292,6 +2292,26 @@ function applyEstRes(pipe) {
   if (ip?.size && typeof ip.size === 'object') ip.size = { ...ip.size, height: r, width: r };
   if (ip?.config?.size && typeof ip.config.size === 'object') ip.config.size = { ...ip.config.size, height: r, width: r };
 }
+// Depth Anything's PNG representation is 8-bit; keep a small Float32 companion
+// in this session for the 3D height field. The interchange/storage format stays PNG.
+function lookupDepthPlane(plane,u,v){
+ const {w,h,data}=plane,x=Math.max(0,Math.min(w-1,u*w-.5)),y=Math.max(0,Math.min(h-1,v*h-.5));
+ const x0=Math.floor(x),y0=Math.floor(y),x1=Math.min(w-1,x0+1),y1=Math.min(h-1,y0+1),a=x-x0,b=y-y0;
+ const aa=data[y0*w+x0]*(1-a)+data[y0*w+x1]*a,bb=data[y1*w+x0]*(1-a)+data[y1*w+x1]*a;
+ return aa*(1-b)+bb*b;
+}
+function retainDepthPrecision(t){
+ const dims=t?.dims||[],h=dims.at(-2),w=dims.at(-1),data=t?.data;
+ if(!Number.isInteger(w)||!Number.isInteger(h)||w<2||h<2||data?.length!==w*h)return null;
+ let lo=Infinity,hi=-Infinity;
+ for(const v of data){if(!Number.isFinite(v))return null;lo=Math.min(lo,v);hi=Math.max(hi,v);}
+ if(hi-lo<1e-10)return null;
+ const scale=Math.min(1,384/Math.max(w,h)),cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
+ const out=new Float32Array(cw*ch);
+ for(let y=0;y<ch;y++)for(let x=0;x<cw;x++)out[y*cw+x]=(lookupDepthPlane({w,h,data},(x+.5)/cw,(y+.5)/ch)-lo)/(hi-lo);
+ return {w:cw,h:ch,data:out};
+}
+
 function depthOutputToCanvas(out) {
   const ri = out.depth;
   let w, h, get;
@@ -2332,6 +2352,7 @@ async function estimateDepth() {
     e.runs++;
     stats.est = { device: e.device, dtype: e.dtype, loadMs: e.loadMs, inferMs, res: S.estRes, outW: dc.width, outH: dc.height, runs: e.runs };
     setDepth(dc, dc.width, dc.height, `推定 ${e.device}/${e.dtype}`);
+    depth.precise=retainDepthPrecision(out.predicted_depth);
     setupDepthReady();
     dc.toBlob(blob => rememberDepth(key,blob),'image/png');
     toast(`推定しました（${e.device} / ${e.dtype}）\n${e.runs === 1 ? `モデル準備 ${(e.loadMs / 1000).toFixed(1)}秒 ／ ` : ''}推定 ${(inferMs / 1000).toFixed(2)}秒`, 3500);
@@ -7045,15 +7066,18 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
 
 
 const volumeDialog = $('#volumeDialog');
-function volumeRaster({photo,depthSource,maskSource,w,h,invert=false}) {
+function volumeRaster({photo,depthSource,depthPrecise,maskSource,w,h,invert=false}) {
   const scale=176/Math.max(w,h),width=Math.max(2,Math.round(w*scale)),height=Math.max(2,Math.round(h*scale));
   function pixels(source){
     const c=drawToCanvas(source,width,height);
     return c.getContext('2d').getImageData(0,0,width,height).data;
   }
-  const d=pixels(depthSource), a=pixels(maskSource);
+  const d=depthPrecise?null:pixels(depthSource), a=pixels(maskSource);
   const depth=new Float32Array(width*height),mask=new Float32Array(depth.length);
-  for(let i=0;i<depth.length;i++){depth[i]=(invert?255-d[i*4]:d[i*4])/255;mask[i]=a[i*4+3]/255;}
+  for(let i=0;i<depth.length;i++){
+    const z=depthPrecise?lookupDepthPlane(depthPrecise,((i%width)+.5)/width,(Math.floor(i/width)+.5)/height):d[i*4]/255;
+    depth[i]=invert?1-z:z;mask[i]=a[i*4+3]/255;
+  }
   return {width,height,depth,mask,photo};
 }
 function makeVolumeSample(){
@@ -7133,7 +7157,7 @@ function openVolume(isSample=false){
   $('#volumeHeading').textContent=isSample?'立体サンプル：半球':'前半面を立体で見る';
   showVolumeAngle(0);
   volumeDialog.showModal();syncFrameLoop();
-  const input=isSample ? null : {photo:img.src,depthSource:depth.src,maskSource:cut.cv,w:img.srcW,h:img.srcH,invert:S.depthInvert};
+  const input=isSample ? null : {photo:img.src,depthSource:depth.src,depthPrecise:depth.precise,maskSource:cut.cv,w:img.srcW,h:img.srcH,invert:S.depthInvert};
   // ダイアログをまず描画。長辺176の幾何処理と1536の写真でメモリを抑える。
   volumeRAF=requestAnimationFrame(()=>{volumeRAF=requestAnimationFrame(()=>{
     volumeRAF=0;if(!volumeDialog.open)return;
@@ -7186,22 +7210,21 @@ function volumeGeometryColors(rgba,prior,w,h,mask,depth,normals,confidence){
  const out=new Uint8ClampedArray(prior),r=Math.max(2,Math.min(6,Math.round(Math.max(w,h)*.03)));
  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
   const i=y*w+x,j=i*3,q=confidence[i];
-  if(mask[i]<.85||q<.15)continue;
+  const evidence=depthFeather(.10,.60,q);if(mask[i]<.85||evidence===0)continue;
   const nx=normals[j],ny=normals[j+1],nz=normals[j+2];
   let k=0;const sum=[0,0,0];
   for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
    const xx=x+dx,yy=y+dy;
    if(xx<0||xx>=w||yy<0||yy>=h)continue;
    const t=yy*w+xx,b=t*3,d=dx*dx+dy*dy;
-   if(d>r*r||mask[t]<.85||confidence[t]<.15||rgba[t*4+3]<225)continue;
+   if(d>r*r||mask[t]<.85||confidence[t]<.10||rgba[t*4+3]<225)continue;
    const toward=nx*normals[b]+ny*normals[b+1]+nz*normals[b+2];
    const z=Math.abs(depth[t]-depth[i]);
-   if(toward<.68||z>.095)continue;
-   const a=(1-.85*d/(r*r))*Math.min(1,(toward-.68)*4)*Math.max(.08,1-z/.095)*confidence[t];
+   const a=(1-.85*d/(r*r))*depthFeather(.66,.91,toward)*(1-depthFeather(.035,.095,z))*depthFeather(.10,.70,confidence[t]);
    k+=a;for(let c=0;c<3;c++)sum[c]+=a*rgba[t*4+c];
   }
-  if(k<1.2)continue;
-  const mix=Math.min(.64,q*.73);
+  if(k<=0)continue;
+  const mix=.64*evidence*depthFeather(.15,2.8,k);
   for(let c=0;c<3;c++)out[4*i+c]=prior[4*i+c]*(1-mix)+mix*sum[c]/k;
  }
  return out;
@@ -7215,56 +7238,151 @@ function createGeometryMaterial(data,analysis){
  cx.putImageData(im,0,0);return c;
 }
 
-function deriveMogeDepth({width:w,height:h,mask,depth},{points,normal,valid},crop,size=MOGE_SIZE){
- // Relative camera Z only: the model's metric focal/shift post-processing is not needed.
- // Keep the user's silhouette. Reject uncertain model results over most of the foreground.
- const n=w*h,ds=new Float32Array(n).fill(NaN),sx=new Float32Array(n),sy=new Float32Array(n),weight=new Float32Array(n),surface=new Float32Array(n*3),samples=[];
- let seen=0;
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-  const i=y*w+x;if(mask[i]<.5)continue;seen++;
-  const a=Math.floor(((x+.5)*crop.W/w-crop.x)/crop.side*size);
-  const b=Math.floor(((y+.5)*crop.H/h-crop.y)/crop.side*size);
+function depthFeather(lo,hi,x){
+ const t=Math.max(0,Math.min(1,(x-lo)/(hi-lo)));
+ return t*t*(3-2*t);
+}
+function sampleMogePatch(points,normal,valid,size,u,v,result){
+ const x=u-.5,y=v-.5,ix=Math.floor(x),iy=Math.floor(y),fx=x-ix,fy=y-iy;
+ let z=0,nx=0,ny=0,nz=0,support=0,c=0;
+ for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+  const a=ix+dx,b=iy+dy;
   if(a<0||a>=size||b<0||b>=size)continue;
-  const p=b*size+a,j=p*3,z=points[j+2],confidence=valid[p],nz=normal[j+2];
-  if(!Number.isFinite(z)||z<=0||!(confidence>=.5))continue;
-  ds[i]=-z;samples.push(-z);
-    if(Number.isFinite(nz))surface.set([normal[j],normal[j+1],nz],i*3);
-  const nx=normal[j],ny=normal[j+1];
-  if(Number.isFinite(nx)&&Number.isFinite(ny)&&Math.abs(nz)>.35){
-   // The source image axes point right/down, camera Z points away. Derive slope in local normalized Z.
-   sx[i]=Math.max(-1.4,Math.min(1.4,nx/nz));sy[i]=Math.max(-1.4,Math.min(1.4,ny/nz));
-   weight[i]=Math.min(1,Math.max(0,(confidence-.5)*2));
+  const p=b*size+a,j=p*3,conf=valid[p],d=points[j+2];
+  if(!(conf>=.5)||!Number.isFinite(d)||d<=0)continue;
+  const w=(dx?fx:1-fx)*(dy?fy:1-fy);
+  z-=d*w;c+=Math.min(conf,1)*w;support+=w;
+  if(Number.isFinite(normal[j])&&Number.isFinite(normal[j+1])&&Number.isFinite(normal[j+2])){
+   nx+=normal[j]*w;ny+=normal[j+1]*w;nz+=normal[j+2]*w;
   }
  }
- const coverage=samples.length/Math.max(1,seen);
+ if(support<.055)return false;
+ const l=Math.hypot(nx,ny,nz)||1;
+ result[0]=z/support; result[1]=support*depthFeather(.46,.84,c/support);
+ result[2]=nx/l;result[3]=ny/l;result[4]=nz/l;result[5]=support;
+ return true;
+}
+// Mend only holes bracketed by two ends of the same surface; do not reach through a cutout
+// or bridge a real depth discontinuity. Longer gaps keep a feathered original-depth fallback.
+function repairDepthSeams(field,quality,mask,base,w,h){
+ const shape=new Float32Array(field),trust=new Float32Array(quality);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=y*w+x;if(mask[i]<.5||quality[i]>=.80)continue;
+  let sum=0,weight=0,best=0;
+  for(const [dx,dy] of [[1,0],[0,1],[1,1],[1,-1]]){
+   const ends=[];
+   for(const sign of [-1,1]){
+    for(let d=1;d<=5;d++){
+     const xx=x+dx*sign*d,yy=y+dy*sign*d,j=yy*w+xx;
+     if(xx<0||xx>=w||yy<0||yy>=h||mask[j]<.5||Math.abs(base[j]-base[i])>.14)break;
+     if(quality[j]>=.58){ends.push([j,d,sign]);break;}
+    }
+   }
+   if(ends.length===1){
+    const [j,d,sign]=ends[0],edgeX=x-dx*sign,edgeY=y-dy*sign;
+    const edge=edgeX<0||edgeX>=w||edgeY<0||edgeY>=h||mask[edgeY*w+edgeX]<.5;
+    const xx=x+dx*sign*(d+1),yy=y+dy*sign*(d+1),p=yy*w+xx;
+    if(!edge||d>2||xx<0||xx>=w||yy<0||yy>=h||mask[p]<.5||quality[p]<.68||Math.abs(base[i]-base[p])>.07)continue;
+    const dz=field[j]-field[p],q=Math.min(quality[j],quality[p])*(1-depthFeather(.017,.047,Math.abs(dz)));
+    if(q<=0)continue;
+    const k=q/(d+3);
+    sum+=Math.max(0,Math.min(1,field[j]+dz*d))*k;weight+=k;best=Math.max(best,.93*q);
+    continue;
+   }
+   if(ends.length!==2)continue;
+   const [[a,da],[b,db]]=ends,gap=da+db;
+   if(gap>9)continue;
+   const same=1-depthFeather(.086,.185,Math.abs(field[a]-field[b]));
+   const q=same*Math.min(quality[a],quality[b]);
+   const k=q/(gap*(dx&&dy?1.414:1));
+   if(k<=0)continue;
+   sum+=(field[a]*db+field[b]*da)/gap*k;weight+=k;best=Math.max(best,q);
+  }
+  if(weight>0&&best>quality[i]){
+   const a=Number.isFinite(field[i])?depthFeather(.10,.80,quality[i]):0;
+   shape[i]=Number.isFinite(field[i])?field[i]*a+sum/weight*(1-a):sum/weight;
+   trust[i]=Math.max(quality[i],best*.94);
+  }
+ }
+ // At larger blind regions blend into the source by distance. The silhouette itself is fixed.
+ const out=new Float32Array(base);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=y*w+x;if(mask[i]<.5||!Number.isFinite(shape[i]))continue;
+  let d=4;
+  for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++){
+   const xx=x+dx,yy=y+dy;
+   if(xx<0||xx>=w||yy<0||yy>=h)continue;
+   const j=yy*w+xx;
+   if(mask[j]>=.5&&trust[j]<.10)d=Math.min(d,Math.hypot(dx,dy));
+  }
+  const mix=.84*depthFeather(.035,.78,trust[i])*depthFeather(0,3.7,d);
+  out[i]=base[i]+(shape[i]-base[i])*mix;
+ }
+ return {field:out,trust};
+}
+// A small symmetric low-pass for stair steps. It preserves affine ramps, avoids crossing true
+// edges/mask holes, and never copies decoration from the original photo into the depth.
+function depthDeband(field,mask,w,h){
+ let src=field;
+ for(const horiz of [true,false]){
+  const out=new Float32Array(src);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const i=y*w+x;if(mask[i]<.5)continue;
+   let sum=0,weight=0;
+   for(const offset of [-2,-1,1,2]){
+    const xx=x+(horiz?offset:0),yy=y+(horiz?0:offset);
+    if(xx<0||xx>=w||yy<0||yy>=h)continue;
+    const j=yy*w+xx;
+    if(mask[j]<.5 || (Math.abs(offset)===2&&mask[(j+i)/2]<.5))continue;
+    const k=(Math.abs(offset)===1?4:1)*(1-depthFeather(.048,.093,Math.abs(src[j]-src[i])));
+    sum+=src[j]*k;weight+=k;
+   }
+   if(weight>0)out[i]=src[i]+.69*(sum-weight*src[i])/(6+weight);
+  }
+  src=out;
+ }
+ return src;
+}
+function deriveMogeDepth({width:w,height:h,mask,depth},{points,normal,valid},crop,size=MOGE_SIZE){
+ const n=w*h,raw=new Float32Array(n).fill(NaN),quality=new Float32Array(n);
+ const surface=new Float32Array(n*3),weight=new Float32Array(n),samples=[],patch=new Float64Array(6);
+ let seen=0,covered=0;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=y*w+x;if(mask[i]<.5)continue;seen++;
+  const u=((x+.5)*crop.W/w-crop.x)/crop.side*size,v=((y+.5)*crop.H/h-crop.y)/crop.side*size;
+  if(!sampleMogePatch(points,normal,valid,size,u,v,patch))continue;
+  raw[i]=patch[0];quality[i]=patch[1];
+  if(patch[5]>=.5){samples.push(patch[0]);covered++;}
+  surface.set(patch.subarray(2,5),i*3);weight[i]=quality[i]*Math.min(1,Math.abs(patch[4])*1.8);
+ }
+ const coverage=covered/Math.max(1,seen);
  if(coverage<.67||samples.length<32)throw Error('AIが輪郭内の奥行きを十分に判断できません。この画像は元の深度が安全です。');
  samples.sort((a,b)=>a-b);
  const lo=samples[Math.floor((samples.length-1)*.035)],hi=samples[Math.floor((samples.length-1)*.965)],range=hi-lo;
  if(!(range>Math.max(.001,Math.abs(lo)*.008)))throw Error('AI深度に十分な凹凸が見つかりません。');
- const output=new Float32Array(depth),aiK=.84;
- for(let i=0;i<n;i++)if(Number.isFinite(ds[i])){
-  const v=Math.max(0,Math.min(1,(ds[i]-lo)/range));
-  output[i]=v*aiK+depth[i]*(1-aiK);
+ for(let i=0;i<n;i++)if(Number.isFinite(raw[i])){
+  const d=.075+.85*(raw[i]-lo)/range;
+  // Keep tiny changes at the near/far tails instead of flat quantile plateaus.
+  raw[i]=d<.075?.075*Math.exp((d-.075)/.075):d>.925?1-.075*Math.exp((.925-d)/.075):d;
  }
- // Screened normal integration: local gradients only, weakly weighted and bounded.
- // Avoid smoothing across inferred depth discontinuities, and never change the silhouette.
- let field=new Float32Array(output);
- const slopeK=1.2/Math.min(w,h);
- for(let pass=0;pass<3;pass++){
-  const next=new Float32Array(field);
-  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
-   const i=y*w+x;if(!weight[i])continue;
-   let acc=0,k=0;
-   for(const [j,dx,dy] of [[i-1,1,0],[i+1,-1,0],[i-w,0,1],[i+w,0,-1]]){
-    if(!weight[j]||Math.abs(output[i]-output[j])>.095)continue;
-    const q=Math.min(weight[i],weight[j]);
-    acc+=q*(field[j]+.5*slopeK*(dx*(sx[i]+sx[j])+dy*(sy[i]+sy[j])));k+=q;
-   }
-   if(k)next[i]=Math.max(0,Math.min(1,output[i]+Math.max(-.045,Math.min(.045,.34*(acc/k-output[i])))));
+ const repaired=repairDepthSeams(raw,quality,mask,depth,w,h);
+ const output=depthDeband(repaired.field,mask,w,h);
+ // Normal is now a weak hint only on agreeing reliable neighbours, not an independent ridge.
+ const result=new Float32Array(output),slopeScale=.36/Math.min(w,h);
+ for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+  const i=y*w+x,a=3*i,z=surface[a+2];if(weight[i]<.33||Math.abs(z)<.43)continue;
+  let acc=0,k=0;
+  for(const [j,dx,dy] of [[i-1,1,0],[i+1,-1,0],[i-w,0,1],[i+w,0,-1]]){
+   const b=3*j,nz=surface[b+2];
+   if(weight[j]<.33||z*nz<=0||Math.abs(nz)<.43)continue;
+   const q=Math.min(weight[i],weight[j])*depthFeather(.73,.96,surface[a]*surface[b]+surface[a+1]*surface[b+1]+z*nz)
+      *(1-depthFeather(.038,.085,Math.abs(output[i]-output[j])));
+   const gx=.5*(surface[a]/z+surface[b]/nz),gy=.5*(surface[a+1]/z+surface[b+1]/nz);
+   acc+=q*slopeScale*(dx*gx+dy*gy);k+=q;
   }
-  field=next;
+  if(k>.04)result[i]=Math.max(0,Math.min(1,output[i]+Math.max(-.002,Math.min(.002,acc/(k+1)))));
  }
- return {depth:field,coverage,surface,weight};
+ return {depth:result,coverage,surface,weight};
 }
 const MOGE_RT='https://cdn.jsdelivr.net/npm/@litertjs/core@2.5.3';
 const MOGE_MODEL='https://huggingface.co/litert-community/MoGe-2-LiteRT/resolve/6af93bb77c766c9c63aa364e51506a98cc35ccba/moge_fp16.tflite';

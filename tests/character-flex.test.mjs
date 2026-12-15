@@ -53,7 +53,7 @@ test('existing random blink and mouth transitions remain in actual viewer functi
  assert.ok(eye.mouthAt>4&&eye.mouthAt<11);
 });
 test('AI-directed material does not borrow color across a depth or normal discontinuity',()=>{
- const shade=new Function(span('function volumeGeometryColors','function createGeometryMaterial')+'return volumeGeometryColors')();
+ const shade=new Function(span('function depthFeather','function sampleMogePatch')+span('function volumeGeometryColors','function createGeometryMaterial')+'return volumeGeometryColors')();
  const w=120,h=48,n=w*h,input=new Uint8ClampedArray(n*4),base=new Uint8ClampedArray(n*4);
  const mask=new Float32Array(n).fill(1),depth=new Float32Array(n),confidence=new Float32Array(n).fill(1),normals=new Float32Array(n*3);
  for(let i=0;i<n;i++){
