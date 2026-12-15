@@ -13,7 +13,7 @@ const code = block('let anim = null;', 'function hudText()') + block('function c
 function fixture() {
   const stub = `
   let now=0, seq=0, dirty=false, img={}, rigEdit=false, drawsGL=0, overlays=0, rigSteps=0, dts=[], timeouts=0;
-  let layerDemo=null;function endLayerDemo(){}let focalPicking=false,tapTimer=null,lastTap={t:0};
+  const PUPPET_TOOLS_ENABLED=false;let layerDemo=null;function endLayerDemo(){}let focalPicking=false,tapTimer=null,lastTap={t:0};
   const ptrs=new Map();const view={zoom:1,ax:.5,ay:.5}, look={x:0,y:0};let lookSrc='なし';
   const motion={acc:[1,2],w:[0,0,1]}, phys={lv:[9,8],lastLook:[9,8],roll0:.5};
   const fX={x:15,dx:3,filter(x){this.x=x;return x}},fY={...fX};
@@ -39,6 +39,7 @@ function fixture() {
       view, motion, phys, fX, fY, animateTo, showShelf, closeShelf,
       timeline:()=>anim&&anim.t0, pauseStamp:()=>pausedAt, setTime(t){now=t},
       tab(hidden){document.hidden=hidden;events.get('visibilitychange')()},
+      volume(open){$('#volumeDialog').open=open;syncFrameLoop()},
       advance(t){now=t;const fns=[...callbacks.values()];callbacks.clear();for(const f of fns)f(now)},
       beginTrial:startTiltPreview, trialTime:()=>tiltPreview?.t,
       mouseMomentum(){phys.lv=[9,8];phys.lastLook=[9,8];phys.roll0=.5;motion.acc=[9,8]}
@@ -53,8 +54,12 @@ test('作品棚を開くと予約と描画・揺れが止まり、閉じると1�
   x.advance(1000);
   assert.equal(x.count(),0);assert.equal(x.paint(),0);assert.equal(x.rigSteps(),0);
   x.closeShelf();x.closeShelf();assert.equal(x.count(),1);
-  x.advance(1016);assert.equal(x.paint(),1);assert.equal(x.rigSteps(),1);assert.equal(x.count(),1);
+  x.advance(1016);assert.equal(x.paint(),1);assert.equal(x.rigSteps(),0);assert.equal(x.count(),1);
   assert.ok(Math.abs(x.lastDt()-.016)<1e-9);
+});
+test("立体ビューで背後の鑑賞を停止、閉じると再開",()=>{
+  const x=fixture();x.volume(true);x.advance(16);assert.equal(x.count(),0);assert.equal(x.paint(),0);
+  x.volume(false);x.advance(32);assert.equal(x.count(),1);assert.equal(x.paint(),1);
 });
 test('作品棚と非表示の両方が解消するまで再開しない', async () => {
   const x=fixture();x.advance(16);

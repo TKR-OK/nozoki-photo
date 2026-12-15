@@ -9,6 +9,7 @@ const draw=between('function drawBonePieces(', '// 支点自身のピンは回�
 const saves=between('function saveRig() {','function imageKey(');
 function setup(){
  const model=`
+  const PUPPET_TOOLS_ENABLED=true;
   const JN=['pelvis','chest','neck','head','shoA','elbA','handA','shoB','elbB','handB','hipA','kneeA','footA','hipB','kneeB','footB'];
   const BONES=[['pelvis','chest'],['neck','head'],['shoA','elbA'],['elbA','handA'],['shoB','elbB'],['elbB','handB'],['hipA','kneeA'],['kneeA','footA'],['hipB','kneeB'],['kneeB','footB']].map(([a,b])=>({a,b}));
   const NB=BONES.length,P={pelvis:[.5,.65],chest:[.5,.43],neck:[.5,.32],head:[.5,.22],shoA:[.38,.38],elbA:[.31,.51],handA:[.27,.68],shoB:[.62,.38],elbB:[.71,.53],handB:[.73,.67],hipA:[.44,.64],kneeA:[.43,.81],footA:[.4,.95],hipB:[.57,.64],kneeB:[.57,.81],footB:[.6,.95]};
