@@ -183,7 +183,7 @@
   .volume-range output{min-width:60px}
   .volume-options{column-gap:16px}
   .volume-controls p{margin:0}
-  #volumeStatus:empty{display:none}
+  #volumeStatus:empty,#volumeAiStatus:empty{display:none}
   @media(max-width:420px){.volume-turn .btn{padding-inline:7px;font-size:.81rem}}
   @media(max-height:480px) and (min-width:620px){
     #volumeDialog[open]{grid-template-columns:minmax(240px,1fr) minmax(220px,.51fr);grid-template-rows:auto minmax(120px,1fr)}
@@ -196,7 +196,7 @@
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.12.0</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.13.0</small></h1>
   <p>写真を傾けて見る、被写体の前半面を作って横から見る。</p>
   <div class="row" id="startStep1"><button class="btn" id="btnBegin">傾きを使う（任意）</button></div>
   <div class="row" id="startStep2"><button class="btn primary" id="btnVolumeSample" type="button" aria-haspopup="dialog">立体サンプル</button>
@@ -485,12 +485,18 @@
     <label class="volume-range">角度 <input id="volumeAngle" type="range" min="-90" max="90" step="1" value="0"><output id="volumeAngleTxt">正面（0°）</output></label>
     <div class="volume-options"><button class="btn" id="volumeStyle" type="button" aria-pressed="false">形だけ見る</button>
       <label class="volume-range">厚みの推定 <input id="volumeThickness" type="range" min=".45" max="1.55" step=".05" value="1"></label></div>
-    <p class="note" id="volumeHint">横ドラッグでも回せます。深度と輪郭から前半面を補います。灰色に近い側面は写真で確かめられない部分。背面は作りません。</p>
+    <div class="volume-options" id="volumeAiOptions">
+      <button type="button" class="btn" id="volumeAi" disabled>AIで凹凸を再推定（試験）</button>
+      <button type="button" class="btn" id="volumeAiCancel" hidden>中止</button>
+      <button type="button" class="btn" id="volumeAiCompare" hidden>元の深度に戻す</button>
+    </div>
+    <p class="note" id="volumeAiStatus" role="status"></p>
+    <p class="note" id="volumeHint">横ドラッグでも回せます。横の色は前景色からの補完です。見えない模様や背面は復元しません。</p>
     <p class="note" id="volumeStatus" role="status"></p>
   </div>
 </dialog>
 <script type="module">
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 const PUPPET_TOOLS_ENABLED = false;
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
@@ -6687,6 +6693,42 @@ function buildVolumeMesh({width,height,depth,mask,thickness=1}) {
     indices:px.length/3>65535?Uint32Array.from(faces):Uint16Array.from(faces),bounds:{radius,extentZ}};
 }
 
+// Low-frequency plausible side material, not a reconstruction of hidden details.
+function volumeLocalColors(rgba,width,height,mask){
+ const stride=width+1,len=(height+1)*stride,count=new Float64Array(len);
+ const sum=Array.from({length:3},()=>new Float64Array(len));
+ for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+  const i=y*width+x,p=(y+1)*stride+x+1,a=mask[i]>.84?rgba[i*4+3]/255:0,prev=p-1,up=p-stride,diag=up-1;
+  count[p]=count[prev]+count[up]-count[diag]+a;
+  for(let k=0;k<3;k++){const t=rgba[i*4+k]/255;sum[k][p]=sum[k][prev]+sum[k][up]-sum[k][diag]+a*t*t;}
+ }
+ const rgb=new Uint8ClampedArray(width*height*4),max=Math.max(width,height);
+ const kernels=[Math.max(2,Math.round(max*.035)),Math.max(4,Math.round(max*.077)),Math.max(7,Math.round(max*.14))];
+ if(count[len-1]<1)return null;
+ const rect=(v,a,b,c,d)=>v[d*stride+c]-v[d*stride+a]-v[b*stride+c]+v[b*stride+a];
+ for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+  let w=0,total=[0,0,0];
+  for(let j=0;j<kernels.length;j++){
+   const r=kernels[j],a=Math.max(0,x-r),b=Math.max(0,y-r),c=Math.min(width,x+r+1),d=Math.min(height,y+r+1),m=rect(count,a,b,c,d);
+   if(m<1)continue;
+   const weight=[.58,.31,.11][j]*Math.min(1,m/Math.max(3,(2*r+1)**2*.08));
+   for(let k=0;k<3;k++)total[k]+=weight*rect(sum[k],a,b,c,d)/m;
+   w+=weight;
+  }
+  const p=(y*width+x)*4;
+  for(let k=0;k<3;k++)rgb[p+k]=255*Math.sqrt(Math.max(0,w>0?total[k]/w:sum[k][len-1]/count[len-1]));
+  rgb[p+3]=w>0?255:0;
+ }
+ return rgb;
+}
+function makeVolumeMaterialAtlas(image,width,height,mask){
+ if(!image||mask?.length!==width*height)return null;
+ const c=document.createElement('canvas');c.width=width;c.height=height;
+ const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,width,height);
+ const im=ctx.getImageData(0,0,width,height),rgb=volumeLocalColors(im.data,width,height,mask);
+ if(!rgb)return null;im.data.set(rgb);ctx.putImageData(im,0,0);return c;
+}
+
 function createVolumeRenderer(canvas,{onChange,onError}={}){
  const volumeVS=`#version 300 es
  precision highp float;
@@ -6703,7 +6745,7 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
  const volumeFS=`#version 300 es
  precision highp float;
  in vec2 vUV;in float vConfidence;in vec3 vNormal;
- uniform sampler2D uImage;uniform bool uPhoto;uniform vec2 uTurn;out vec4 o;
+ uniform sampler2D uImage,uMaterial;uniform bool uPhoto,uMaterialOn;uniform vec2 uTurn;out vec4 o;
  void main(){
   vec3 n=vNormal/max(length(vNormal),.00001);
   if(!gl_FrontFacing)n=-n;
@@ -6715,7 +6757,11 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   float trust=mix(1.,slope,smoothstep(.025,.77,orbit))*(1.-smoothstep(.79,1.,orbit));
   vec3 shade=vec3(.49,.58,.66)*(.60+.40*max(0.,dot(n,normalize(vec3(-.42,.62,.72)))));
   shade+=vec3(.06,.075,.09)*pow(1.-nz,1.8);
-  if(uPhoto){vec4 tex=texture(uImage,clamp(vUV,0.,1.));shade=mix(shade,tex.rgb,trust*tex.a);}
+  if(uPhoto){
+   vec2 uv=clamp(vUV,0.,1.);
+   if(uMaterialOn){vec4 mat=texture(uMaterial,uv);float tone=.70+.26*max(0.,dot(n,normalize(vec3(-.42,.62,.72))));shade=mix(shade,mat.rgb*tone,mat.a);}
+   vec4 tex=texture(uImage,uv);shade=mix(shade,tex.rgb,trust*tex.a);
+  }
   o=vec4(shade,1.);
  }`;
  const g=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:true,powerPreference:'low-power'});
@@ -6728,8 +6774,9 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
  const p=g.createProgram(),vs=compile(g.VERTEX_SHADER,volumeVS),fs=compile(g.FRAGMENT_SHADER,volumeFS);
  g.attachShader(p,vs);g.attachShader(p,fs);g.linkProgram(p);g.deleteShader(vs);g.deleteShader(fs);
  if(!g.getProgramParameter(p,g.LINK_STATUS)){const why=g.getProgramInfoLog(p);g.deleteProgram(p);throw Error(why||'立体ビューの初期化に失敗しました。');}
- const u=Object.fromEntries(['Center','Scale','Turn','DepthScale','Image','Photo'].map(k=>[k,g.getUniformLocation(p,'u'+k)]));
- const vao=g.createVertexArray(),b=Array.from({length:5},()=>g.createBuffer()),tex=g.createTexture();
+ const u=Object.fromEntries(['Center','Scale','Turn','DepthScale','Image','Photo','Material','MaterialOn'].map(k=>[k,g.getUniformLocation(p,'u'+k)]));
+ const vao=g.createVertexArray(),b=Array.from({length:5},()=>g.createBuffer()),tex=g.createTexture(),materialTex=g.createTexture();
+ let materialOn=false;
  let elementType=g.UNSIGNED_SHORT;
  let dead=false,lost=false,angle=0,mode='photo',raf=0,drag=null,count=0,textured=false,center=[0,0,0],radius=1;
  function render(){
@@ -6749,6 +6796,8 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   g.uniform2f(u.Scale,k*Math.min(1,h/w),k*Math.min(1,w/h));g.uniform1f(u.DepthScale,k);
   g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,tex);
   g.uniform1i(u.Image,0);g.uniform1i(u.Photo,mode==='photo'&&textured?1:0);
+  g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,materialTex);
+  g.uniform1i(u.Material,1);g.uniform1i(u.MaterialOn,materialOn?1:0);g.activeTexture(g.TEXTURE0);
   g.drawElements(g.TRIANGLES,count,elementType,0);g.bindVertexArray(null);
  }
  function resize(){if(!raf&&!dead&&!lost)raf=requestAnimationFrame(render);}
@@ -6772,7 +6821,7 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   }
   return n;
  }
- function setMesh(mesh,image){
+ function setMesh(mesh,image,material){
   if(dead||lost)return;
   if(!mesh){count=0;resize();return;}
   const {positions,indices,uvs,confidence}=mesh,size=positions?.length/3;
@@ -6807,6 +6856,11 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
    textured=g.getError()===g.NO_ERROR;
   }catch{/* Geometry remains available if texturing fails. */}
   elementType=indices instanceof Uint32Array?g.UNSIGNED_INT:g.UNSIGNED_SHORT;
+  g.bindTexture(g.TEXTURE_2D,materialTex);
+  for(const [name,value] of [[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,name,value);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array([0,0,0,0]));
+  materialOn=false;
+  if(material)try{g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,material);materialOn=g.getError()===g.NO_ERROR;}catch{}
   count=indices.length;resize();
  }
  function down(e){if(drag||(e.pointerType==='mouse'&&e.button!==0))return;e.preventDefault();canvas.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX,angle};}
@@ -6827,7 +6881,7 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   dead=true;if(raf)cancelAnimationFrame(raf);observer.disconnect();
   for(const [k,f] of hooks)canvas.removeEventListener(k,f);
   canvas.style.touchAction=touch;
-  g.deleteTexture(tex);g.deleteVertexArray(vao);b.forEach(t=>g.deleteBuffer(t));g.deleteProgram(p);
+  g.deleteTexture(tex);g.deleteTexture(materialTex);g.deleteVertexArray(vao);b.forEach(t=>g.deleteBuffer(t));g.deleteProgram(p);
  }
  resize();
  return {setMesh,setAngle,setMode,getAngle:()=>angle,resize,destroy};
@@ -6881,6 +6935,7 @@ function showVolumeAngle(angle){
   }
 }
 function closeVolume(){
+  finishVolumeAi();
   if(volumeRAF)cancelAnimationFrame(volumeRAF);volumeRAF=0;
   if(volumeRenderer){volumeRenderer.destroy();volumeRenderer=null;}
   const c=$('#volumeCanvas');
@@ -6894,8 +6949,10 @@ function closeVolume(){
 function rebuildVolume(){
   if(!volumeRenderer||!volumeData)return;
   try{
-    const mesh=buildVolumeMesh({...volumeData,thickness:+$('#volumeThickness').value});
-    volumeRenderer.setMesh(mesh,volumePhotoCanvas);
+    const mesh=buildVolumeMesh({...volumeData,depth:volumeData.aiOn?volumeData.aiDepth:volumeData.depth,thickness:+$('#volumeThickness').value});
+    const {width,height,mask}=volumeData;
+    volumeData.materialAtlas ||= makeVolumeMaterialAtlas(volumePhotoCanvas,width,height,mask);
+    volumeRenderer.setMesh(mesh,volumePhotoCanvas,volumeData.materialAtlas);
     $('#volumeStatus').textContent='';
   }catch(e){$('#volumeStatus').textContent='立体を作れません。'+(e.message||String(e));}
 }
@@ -6906,6 +6963,9 @@ function openVolume(isSample=false){
   stopTiltPreview();toggleViewTray(false);
   $('#volumeStatus').textContent='輪郭から立体を作成中…';
   $('#volumeThickness').value=1;
+  $('#volumeAiOptions').hidden=isSample;
+  $('#volumeAi').disabled=true;$('#volumeAiCompare').hidden=true;$('#volumeAiCancel').hidden=true;
+  $('#volumeAiStatus').textContent=isSample?'':'試験版。初回約71 MB取得、対応WebGPUでこの端末内だけで実行します。';
   volumeViewMode='photo';
   $('#volumeStyle').textContent='形だけ見る';$('#volumeStyle').setAttribute('aria-pressed','false');
   $('#volumeHeading').textContent=isSample?'立体サンプル：半球':'前半面を立体で見る';
@@ -6923,9 +6983,194 @@ function openVolume(isSample=false){
       volumeRenderer=createVolumeRenderer($('#volumeCanvas'),{onChange:showVolumeAngle,
         onError:e=>{$('#volumeCanvas').dataset.contextLost='1';$('#volumeStatus').textContent=e.message;}});
       rebuildVolume();
+      $('#volumeAi').disabled=isSample;
     }catch(e){$('#volumeStatus').textContent='立体ビューを開けません。'+(e.message||String(e));}
   });});
 }
+// MoGe-2 ViT-S: https://github.com/microsoft/MoGe (MIT), LiteRT.js 2.5.3 (Apache-2.0).
+// The public model contains the normalization. Only fixed package/weight URLs are loaded;
+// image bytes are transferable in-process and never used in a fetch.
+const MOGE_SIZE=448;
+function decodeMogeOutputs(outputs,n){
+ const big=outputs.filter(a=>a.length===n*3),valid=outputs.find(a=>a.length===n);
+ const scale=outputs.find(a=>a.length===1);
+ if(big.length!==2||!valid||!scale||!Number.isFinite(scale[0])||scale[0]<=0)throw Error('AIの出力形式が違います。');
+ const unit=a=>{
+  let err=0,count=0;
+  for(let i=0;i<n;i+=Math.max(1,Math.floor(n/509))){
+   const q=i*3,len=Math.hypot(a[q],a[q+1],a[q+2]);
+   if(Number.isFinite(len)){err+=Math.abs(len-1);count++;}
+  }
+  return count?err/count:Infinity;
+ };
+ const u=big.map(unit),j=u[0]<u[1]?0:1;
+ if(u[j]>.055||u[1-j]-u[j]<.012)throw Error('AIの点群と法線を区別できません。');
+ return {points:big[1-j],normal:big[j],valid};
+}
+function mogeCrop(w,h,mask,W,H){
+ let minX=w,minY=h,maxX=-1,maxY=-1;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(mask[y*w+x]>=.5){
+  minX=Math.min(x,minX);minY=Math.min(y,minY);maxX=Math.max(x,maxX);maxY=Math.max(y,maxY);
+ }
+ if(maxX-minX<2||maxY-minY<2)throw Error('輪郭が小さすぎます。');
+ const side=1.26*Math.max((maxX-minX+1)*W/w,(maxY-minY+1)*H/h);
+ return {x:(minX+maxX+1)*W/(2*w)-side/2,y:(minY+maxY+1)*H/(2*h)-side/2,side,W,H};
+}
+function deriveMogeDepth({width:w,height:h,mask,depth},{points,normal,valid},crop,size=MOGE_SIZE){
+ // Relative camera Z only: the model's metric focal/shift post-processing is not needed.
+ // Keep the user's silhouette. Reject uncertain model results over most of the foreground.
+ const n=w*h,ds=new Float32Array(n).fill(NaN),sx=new Float32Array(n),sy=new Float32Array(n),weight=new Float32Array(n),samples=[];
+ let seen=0;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=y*w+x;if(mask[i]<.5)continue;seen++;
+  const a=Math.floor(((x+.5)*crop.W/w-crop.x)/crop.side*size);
+  const b=Math.floor(((y+.5)*crop.H/h-crop.y)/crop.side*size);
+  if(a<0||a>=size||b<0||b>=size)continue;
+  const p=b*size+a,j=p*3,z=points[j+2],confidence=valid[p],nz=normal[j+2];
+  if(!Number.isFinite(z)||z<=0||!(confidence>=.5))continue;
+  ds[i]=-z;samples.push(-z);
+  const nx=normal[j],ny=normal[j+1];
+  if(Number.isFinite(nx)&&Number.isFinite(ny)&&Math.abs(nz)>.35){
+   // The source image axes point right/down, camera Z points away. Derive slope in local normalized Z.
+   sx[i]=Math.max(-1.4,Math.min(1.4,nx/nz));sy[i]=Math.max(-1.4,Math.min(1.4,ny/nz));
+   weight[i]=Math.min(1,Math.max(0,(confidence-.5)*2));
+  }
+ }
+ const coverage=samples.length/Math.max(1,seen);
+ if(coverage<.67||samples.length<32)throw Error('AIが輪郭内の奥行きを十分に判断できません。この画像は元の深度が安全です。');
+ samples.sort((a,b)=>a-b);
+ const lo=samples[Math.floor((samples.length-1)*.035)],hi=samples[Math.floor((samples.length-1)*.965)],range=hi-lo;
+ if(!(range>Math.max(.001,Math.abs(lo)*.008)))throw Error('AI深度に十分な凹凸が見つかりません。');
+ const output=new Float32Array(depth),aiK=.84;
+ for(let i=0;i<n;i++)if(Number.isFinite(ds[i])){
+  const v=Math.max(0,Math.min(1,(ds[i]-lo)/range));
+  output[i]=v*aiK+depth[i]*(1-aiK);
+ }
+ // Screened normal integration: local gradients only, weakly weighted and bounded.
+ // Avoid smoothing across inferred depth discontinuities, and never change the silhouette.
+ let field=new Float32Array(output);
+ const slopeK=1.2/Math.min(w,h);
+ for(let pass=0;pass<3;pass++){
+  const next=new Float32Array(field);
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+   const i=y*w+x;if(!weight[i])continue;
+   let acc=0,k=0;
+   for(const [j,dx,dy] of [[i-1,1,0],[i+1,-1,0],[i-w,0,1],[i+w,0,-1]]){
+    if(!weight[j]||Math.abs(output[i]-output[j])>.095)continue;
+    const q=Math.min(weight[i],weight[j]);
+    acc+=q*(field[j]+.5*slopeK*(dx*(sx[i]+sx[j])+dy*(sy[i]+sy[j])));k+=q;
+   }
+   if(k)next[i]=Math.max(0,Math.min(1,output[i]+Math.max(-.045,Math.min(.045,.34*(acc/k-output[i])))));
+  }
+  field=next;
+ }
+ return {depth:field,coverage};
+}
+const MOGE_RT='https://cdn.jsdelivr.net/npm/@litertjs/core@2.5.3';
+const MOGE_MODEL='https://huggingface.co/litert-community/MoGe-2-LiteRT/resolve/6af93bb77c766c9c63aa364e51506a98cc35ccba/moge_fp16.tflite';
+const mogeWorker=String.raw`
+self.onmessage=async ({data})=>{
+ let model,input,outputs;
+ const status=(value)=>self.postMessage({type:'status',value});
+ try{
+  const size=448,n=size*size;
+  if(!(data.image instanceof Float32Array)||data.image.length!==n*3)throw Error('画像の形式が違います。');
+  if(!self.navigator?.gpu || !(await self.navigator.gpu.requestAdapter()))throw Error('このブラウザではWebGPUを使えません。');
+  const rt='${MOGE_RT}';
+  status('AI実行環境を準備中…');
+  const {loadLiteRt,loadAndCompile,Tensor}=await import(rt+'/+esm');
+  self.Module={locateFile:name=>rt+'/wasm/'+name};
+  await loadLiteRt(rt+'/wasm/',{threads:false});
+  status('AIモデルを取得中（初回約71 MB）…');
+  const url='${MOGE_MODEL}';
+  const response=await fetch(url,{cache:'force-cache',credentials:'omit'});
+  if(!response.ok)throw Error('モデルを取得できません（'+response.status+'）。');
+  const bytes=await response.arrayBuffer();
+  if(bytes.byteLength<65000000||bytes.byteLength>75000000)throw Error('モデルの大きさが想定外です。');
+  status('GPUでAIを準備中…');
+  model=await loadAndCompile(new Uint8Array(bytes),{accelerator:'webgpu'});
+  if(model.options?.accelerator!=='webgpu'||!model.isFullyAccelerated)throw Error('この端末ではWebGPUでモデル全体を実行できません。');
+  input=Tensor.fromTypedArray(data.image,[1,3,size,size]);
+  status('奥行きと面の向きを推定中…');
+  const started=performance.now();
+  outputs=await model.run([input]);
+  const buffers=[];
+  for(const tensor of outputs)buffers.push(Float32Array.from(await tensor.data()));
+  self.postMessage({type:'done',buffers,ms:performance.now()-started},buffers.map(a=>a.buffer));
+ }catch(e){self.postMessage({type:'error',message:String(e?.message||e).slice(0,220)});}
+ finally{for(const tensor of outputs||[])tensor.delete();input?.delete();model?.delete();}
+};
+`;
+
+let volumeAiJob=null;
+function finishVolumeAi(message=''){
+ const job=volumeAiJob;
+ volumeAiJob=null;
+ if(job){clearTimeout(job.timer);job.worker.terminate();URL.revokeObjectURL(job.url);}
+ $('#volumeAiCancel').hidden=true;
+ $('#volumeAi').disabled=!volumeData||!!volumeData.aiDepth;
+ if(message)$('#volumeAiStatus').textContent=message;
+}
+function prepareMogeInput(volumeData){
+ const photo=volumeData.photo,W=photo.naturalWidth||photo.width,H=photo.naturalHeight||photo.height;
+ const crop=mogeCrop(volumeData.width,volumeData.height,volumeData.mask,W,H);
+ const size=MOGE_SIZE,canvas=document.createElement('canvas');canvas.width=canvas.height=size;
+ const cx=canvas.getContext('2d',{willReadFrequently:true});
+ cx.fillStyle='#818181';cx.fillRect(0,0,size,size);
+ const k=size/crop.side;
+ cx.drawImage(photo,-crop.x*k,-crop.y*k,W*k,H*k);
+ const rgb=cx.getImageData(0,0,size,size).data,n=size*size,image=new Float32Array(n*3);
+ for(let i=0;i<n;i++)for(let c=0;c<3;c++)image[c*n+i]=rgb[i*4+c]/255;
+ return {image,crop};
+}
+function runVolumeAi(){
+ if(!volumeDialog.open||!volumeData||!volumeRenderer||volumeAiJob||volumeData.aiDepth)return;
+ if(!window.isSecureContext||!navigator.gpu||typeof Worker!=='function'){
+  $('#volumeAiStatus').textContent='このブラウザではWebGPUを使えません。元の深度をそのまま使えます。';return;
+ }
+ const data=volumeData;
+ const output=$('#volumeAiStatus');
+ let url,worker;
+ try{
+  const {image,crop}=prepareMogeInput(data);
+  url=URL.createObjectURL(new Blob([mogeWorker],{type:'text/javascript'}));
+  worker=new Worker(url);
+  const job={worker,url,timer:0};
+  volumeAiJob=job;
+  $('#volumeAi').disabled=true;$('#volumeAiCancel').hidden=false;
+  output.textContent='AI処理を開始中…';
+  job.timer=setTimeout(()=>{if(volumeAiJob===job)finishVolumeAi('時間内に完了しなかったため中止。元の深度は変えていません。');},180000);
+  worker.onerror=()=>{if(volumeAiJob===job)finishVolumeAi('別処理を起動できませんでした。元の深度を使えます。');};
+  worker.onmessageerror=worker.onerror;
+  worker.onmessage=({data:m})=>{
+   if(volumeAiJob!==job||!volumeDialog.open||data!==volumeData)return;
+   if(m.type==='status'){output.textContent=m.value;return;}
+   if(m.type==='error'){finishVolumeAi('AI推定できませんでした。元の深度を維持。 '+m.message);return;}
+   if(m.type!=='done')return;
+   try{
+    const result=deriveMogeDepth(data,decodeMogeOutputs(m.buffers,MOGE_SIZE**2),crop);
+    data.aiDepth=result.depth;data.aiOn=true;
+    $('#volumeAiCompare').hidden=false;$('#volumeAiCompare').textContent='元の深度に戻す';
+    rebuildVolume();
+    finishVolumeAi('MoGe-2の凹凸を表示中。輪郭内の有効点 '+Math.round(result.coverage*100)+'%。');
+   }catch(e){finishVolumeAi(e.message||String(e));}
+  };
+  worker.postMessage({image},[image.buffer]);
+ }catch(e){
+  if(volumeAiJob)finishVolumeAi('AIを起動できません。元の深度を維持。');
+  else{worker?.terminate();if(url)URL.revokeObjectURL(url);output.textContent=e.message||String(e);}
+ }
+}
+
+$('#volumeAi').onclick=runVolumeAi;
+$('#volumeAiCancel').onclick=()=>finishVolumeAi('中止しました。元の深度は変えていません。');
+$('#volumeAiCompare').onclick=e=>{
+  if(!volumeData?.aiDepth)return;
+  volumeData.aiOn=!volumeData.aiOn;
+  e.currentTarget.textContent=volumeData.aiOn?'元の深度に戻す':'AIの凹凸を表示';
+  $('#volumeAiStatus').textContent=volumeData.aiOn?'MoGe-2の凹凸を表示中。':'元の深度を表示中。';
+  rebuildVolume();
+};
 $('#volumeClose').onclick=closeVolume;
 volumeDialog.addEventListener('cancel',e=>{e.preventDefault();closeVolume();});
 $('#volumeAngle').oninput=e=>volumeRenderer?.setAngle(+e.currentTarget.value);

@@ -42,7 +42,10 @@ gl('BindVertexArray',None,U)(vao)
 buffers=(U*5)()
 gl('GenBuffers',None,I,P)(len(buffers),buffers)
 tex=texture(0,(255,16,8,255))
+texture(1,(220,82,25,255))
 uniform(program,'uImage',[0],'i')
+uniform(program,'uMaterial',[1],'i')
+uniform(program,'uMaterialOn',[1],'i')
 geterr=gl('GetError',U)
 def bind(m):
     for i,(vals,dim) in enumerate(zip(m[:4],[3,2,1,3])):
@@ -93,10 +96,10 @@ for label,m in zip(('sphere','ellipse'),meshes):
     edge=(size//2*size+edge_x)*4
     assert pics[0][edge:edge+4]==bytes([255,16,8,255]),pics[0][edge:edge+4]
     shape=turn(n,90,False)
-    assert measure(shape)==stats[4] and shape==pics[4], '90° must not leave stretched photo streaks'
+    assert measure(shape)==stats[4] and shape!=pics[4], '90° material preview must retain plausible color'
     assert turn(n,45,False)!=pics[2], '45° should preserve some usable source color'
-    grazing_count=sum(1 for i in range(0,len(pics[4]),4) if pics[4][i+3] and pics[4][i] < pics[4][i+2])
-    assert grazing_count>.45*stats[4][2],(grazing_count,stats[4])
+    side=[tuple(pics[4][i:i+4]) for i in range(0,len(pics[4]),4) if pics[4][i+3]]
+    assert all(r>b*3 and 15<=b<=26 and r<220 for r,g,b,a in side), 'no huge photo streaks or all-gray surface at 90°'
     images+=pics
 if len(sys.argv)>2:
     from PIL import Image,ImageDraw
@@ -108,4 +111,4 @@ if len(sys.argv)>2:
         sheet.paste(cropped,(x,y+24),cropped)
         draw.text((x+10,y+4),f"{'Sphere' if j<5 else 'Ellipse'} / {angles[j%5]:+d} deg",fill=(224,235,249))
     sheet.save(sys.argv[2])
-print('Exact runtime mesh and GLSL, thickness, neutral grazing, no holes across the centre, GL errors 0')
+print('Exact runtime mesh and GLSL, thickness, local foreground colour at 90°, no holes across the centre, GL errors 0')
