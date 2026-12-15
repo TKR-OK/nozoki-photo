@@ -4,12 +4,15 @@ import {makeElastic} from './elastic.mjs';
 import {renderer} from './render.mjs';
 import {analyze,estimateMask} from './analyze.mjs';
 import {cutout} from './cutout.mjs';
+import {classifyParts} from './parts.mjs';
+import {materials,mapMaterials,sampleParts} from './materials.mjs';
+import {refineRelief} from './relief.mjs';
 import {editSession} from './edit.mjs';
 import {entries,savePiece,transact,toBlob,decode,sphere} from './local.mjs';
 const $=id=>document.getElementById(id), canvas=$('scene');
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const angles=Array.from(document.querySelectorAll('[data-deg]'));
-const camera={angle:0,x:0,y:0,zoom:1,thickness:1,clay:false};
+const camera={angle:0,x:0,y:0,zoom:1,thickness:1,clay:false,tint:false};
 let gl,work,editor,mode,job,dirty=false,noticeTimer;
 function notice(message,delay=3800){
   clearTimeout(noticeTimer);$('toast').textContent=message;$('toast').hidden=false;
@@ -37,6 +40,23 @@ function slider(id,value){
 for(const id of ['height','soft','depth','size','opacity']){
   slider(id);$(id).addEventListener('input',()=>slider(id));
 }
+function showParts(data){
+  const ready=!!data.labels,visible=ready&&$('partView').checked;
+  $('partViewRow').hidden=$('shadowRow').hidden=!ready;
+  $('foldsRow').hidden=!data.depth;
+  $('partsLegend').hidden=!visible;
+  camera.tint=visible;
+  if(visible){
+    const selected=new Set(data.labels);
+    $('partsLegend').replaceChildren(...materials.flatMap((m,i)=>{
+      if(!selected.has(i))return [];
+      const key=document.createElement('span'),chip=document.createElement('i');
+      chip.style.backgroundColor='rgb('+m.rgb.join(',')+')';
+      key.append(chip,m.label);return [key];
+    }));
+  }
+  $('partsInfo').textContent=ready?(data.partSource==='preset'?'サンプルに設定済み。':'AI推定済み。')+'髪・肌・服などで押したときの動きと戻り方が変わります。':'髪・肌・服などを端末内で分類し、押したときの動きと戻り方を変えます。';
+}
 function updateMaterial(data){
   const {paint,auto}=data;
   data.soft=auto.map((m,i)=>m+paint[i]*(paint[i]>0?1-m:m));
@@ -46,10 +66,14 @@ function construct(data){
   let depth=data.depth;
   if(depth&&data.strength!==1)depth=depth.map(d=>.5+(d-.5)*data.strength);
   const volume=sculpt({...data,depth});
-  data.z=volume.z;data.auto=volume.soft;updateMaterial(data);
+  const refineDepth=data.folds&&data.strength>0?depth:undefined;
+  data.z=(refineDepth||data.shadow)
+    ?refineRelief({...data,z:volume.z,depth:refineDepth,shadow:data.shadow ? .65 : 0}):volume.z;
+  data.material=mapMaterials({...data,soft:volume.soft});
+  data.auto=data.material.soft;updateMaterial(data);
   gl.upload(data);work=data;
-  $('depthRow').hidden=!data.depth;
-  $('analysisInfo').textContent=data.depth?'AI推定済み。0%で輪郭だけの立体と比較できます。':'AIは端末内で実行。初回にモデル約71 MBを取得します。';
+  $('depthRow').hidden=!data.depth;showParts(data);
+  $('analysisInfo').textContent=data.depth?'AI推定済み。0%でAIの凹凸なしと比較できます。':'AIは端末内で実行。初回にモデル約71 MBを取得します。';
   $('label').textContent=data.title+(data.depth?' · AI':'');
   wake();
 }
@@ -61,8 +85,11 @@ function create(source,title,saved){
   const rgba=context.getImageData(0,0,w,h).data;
   const mask=saved?.mask??estimateMask({w,h,rgba});
   const paint=saved?.paint??new Float32Array(w*h);
-  const {height=100,soft=80,depth=100}=saved?.config??{};
-  construct({w,h,source,title,rgba,mask,paint,depth:saved?.depth,confidence:saved?.confidence,strength:depth/100});
+  const {height=100,soft=80,depth=100,folds=true,shadow=false}=saved?.config??{};
+  $('folds').checked=folds;$('shadow').checked=shadow;$('partView').checked=false;
+  const parts=saved?{labels:saved.labels,partConfidence:saved.partConfidence,partSource:saved.partSource}
+    :title==='MIRA · 07'?{...sampleParts(w,h,mask),partSource:'preset'}:{};
+  construct({w,h,source,title,rgba,mask,paint,depth:saved?.depth,confidence:saved?.confidence,strength:depth/100,folds,shadow,...parts});
   slider('height',height);slider('soft',soft);slider('depth',depth);
   camera.thickness=height/100;camera.clay=false;
   $('clay').setAttribute('aria-pressed','false');$('idle').checked=false;
@@ -116,6 +143,10 @@ $('clay').onclick=()=>{camera.clay=!camera.clay;$('clay').setAttribute('aria-pre
 $('height').oninput=()=>{camera.thickness=+$('height').value/100;dirty=true;wake();};
 $('soft').oninput=()=>{dirty=true;if(+$('soft').value===0)work.elastic.reset();wake(3000);};
 $('depth').onchange=()=>{if(!work.depth)return;construct({...work,strength:+$('depth').value/100});dirty=true;};
+$('partView').onchange=()=>{showParts(work);wake();};
+$('folds').onchange=$('shadow').onchange=()=>{
+  construct({...work,folds:$('folds').checked,shadow:$('shadow').checked});dirty=true;
+};
 function point(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
 function pair(){
   const [a,b]=pointers.values();
@@ -183,7 +214,7 @@ $('apply').onclick=()=>{
     dirty=true;editing(null);notice('立体に反映しました',1800);
   }catch(e){notice(e.message);}
 };
-async function infer(person){
+async function infer(kind){
   if(job)return;
   const controller=job=new AbortController();
   $('progress').hidden=false;$('progressText').textContent='準備中…';
@@ -193,8 +224,14 @@ async function infer(person){
   $('open').disabled=$('more').disabled=true;
   try{
     const args={...work,signal:job.signal,onProgress:s=>$('progressText').textContent=s};
-    if(person){const mask=await cutout(args);editor.replace(mask);notice('抽出結果を確認して、立体に反映してください。');}
-    else{
+    if(kind==='person'){const mask=await cutout(args);editor.replace(mask);notice('抽出結果を確認して、立体に反映してください。');}
+    else if(kind==='parts'){
+      const {labels,confidence:partConfidence}=await classifyParts(args);
+      if(!labels.some((label,i)=>label>0&&partConfidence[i]>.5))throw Error('部位を分けられませんでした。部分ブラシは引き続き使えます。');
+      $('partView').checked=true;
+      construct({...work,labels,partConfidence,partSource:'ai'});dirty=true;
+      notice('部位ごとのやわらかさを反映しました。「部位の色」で確認できます。');
+    }else{
       const {depth,confidence}=await analyze(args);
       construct({...work,depth,confidence,strength:1});slider('depth',100);
       dirty=true;notice('AIで推定した凹凸を反映しました。');
@@ -209,7 +246,7 @@ async function infer(person){
   }
 }
 $('stop').onclick=()=>job?.abort();
-$('ai').onclick=()=>infer(false);$('person').onclick=()=>infer(true);
+$('ai').onclick=()=>infer('depth');$('person').onclick=()=>infer('person');$('parts').onclick=()=>infer('parts');
 async function replace(make){
   if(dirty&&!await ask('保存していない調整を終了し、別の画像を開きますか？'))return;
   $('open').disabled=$('more').disabled=true;
@@ -228,7 +265,7 @@ $('sphere').onclick=()=>replace(()=>create(sphere(),'半球'));
 $('save').onclick=async()=>{
   try{
     const item=work;
-    await savePiece(item,{height:+$('height').value,soft:+$('soft').value,depth:+$('depth').value});
+    await savePiece(item,{height:+$('height').value,soft:+$('soft').value,depth:+$('depth').value,folds:$('folds').checked,shadow:$('shadow').checked});
     if(item===work)dirty=false;
     notice('このブラウザに保存しました。「保存した作品を開く」から再開できます。');
   }catch{notice('保存できません。端末の空き容量とブラウザの保存設定をご確認ください。');}

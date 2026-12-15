@@ -74,3 +74,37 @@ test('at front angle lateral touch, rebound and gravity are visible',()=>{
   const gravity=e.offset[3*center];
   assert(gravity>1.2&&gravity<1.8, `gravity = ${gravity}`);
 });
+test('material affects compliance and spatial coupling even at equal painted softness',()=>{
+  const f=fixture(.9);
+  const field=v=>new Float32Array(n).fill(v);
+  const softCoat=makeElastic({...f,material:{anchor:field(.6),coupling:field(.4),damping:field(.65)}});
+  const stiffCoat=makeElastic({...f,material:{anchor:field(1.6),coupling:field(1.8),damping:field(1.5)}});
+  const opts={amount:.95,touch:{...touch,radius:14}};
+  drive(softCoat,opts,300); drive(stiffCoat,opts,300);
+  assert(zAt(softCoat)>zAt(stiffCoat)*1.35,'low anchoring gives visibly greater travel');
+  const flimsy=makeElastic({...f,material:{coupling:field(.4)}});
+  const coherent=makeElastic({...f,material:{coupling:field(1.8)}});
+  drive(flimsy,opts,300); drive(coherent,opts,300);
+  assert(zAt(coherent,mid+23)>zAt(flimsy,mid+23)*1.3,'structured region propagates motion farther');
+});
+test('independent material damping changes response time without changing resting shape',()=>{
+  const f=fixture(.94);
+  const light=makeElastic({...f,material:{damping:new Float32Array(n).fill(.6)}});
+  const damp=makeElastic({...f,material:{damping:new Float32Array(n).fill(1.5)}});
+  const opts={amount:.9,touch};
+  drive(light,opts,300); drive(damp,opts,300);
+  assert(Math.abs(zAt(light)-zAt(damp))<.06);
+  drive(light,{amount:.9},9);drive(damp,{amount:.9},9);
+  assert(Math.abs(zAt(light)-zAt(damp))>.25);
+});
+test('abrupt material interfaces and invalid entries are bounded under maximum input',()=>{
+  const f=fixture(1), anchor=new Float32Array(n), coupling=new Float32Array(n), damping=new Float32Array(n);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++) {
+    anchor[i(x,y)]=x<mid?.6:1.6; coupling[i(x,y)]=x<mid?.4:1.8; damping[i(x,y)]=x<mid?.6:1.5;
+  }
+  damping[i(mid,mid)]=NaN; coupling[i(mid+1,mid)]=Infinity;
+  const e=makeElastic({...f,material:{anchor,coupling,damping}});
+  for(let j=0;j<120;j++)e.step(.08,{amount:1,touch:{...touch,dx:j<60?1e5:-1e5,dz:1e5}});
+  assert(e.offset.every(v=>Number.isFinite(v)&&Math.abs(v)<=w*.09+1e-5));
+  assert(Math.abs(e.offset[3*i(mid-1,mid)]-e.offset[3*i(mid,mid)])<1);
+});

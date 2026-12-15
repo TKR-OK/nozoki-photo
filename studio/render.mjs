@@ -28,9 +28,9 @@ in vec2 uv;
 in vec3 N;
 in float push;
 uniform float density;
-uniform sampler2D original, estimate;
+uniform sampler2D original, estimate, materialMap;
 uniform vec2 rot;
-uniform bool clay;
+uniform bool clay, tint;
 out vec4 result;
 void main() {
   vec3 n = normalize(N);
@@ -55,6 +55,8 @@ void main() {
   if(clay){
     lit = vec3(.66,.65,.88)*(.76+.39*wrap)+vec3(.15,.14,.19)*rim;
   }
+  vec4 mat=texture(materialMap,uv);
+  if(tint)lit=mix(lit, (0.92+0.12*wrap)*mat.rgb, mat.a*.86);
   result=vec4(lit,1.);
 }`;
 
@@ -141,14 +143,14 @@ export function renderer(canvas){
   if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
   gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
   const loc=s=>gl.getUniformLocation(program,s);
-  const density=loc("density");
+  const density=loc("density"), tint=loc("tint");
   const [size,scale,center,pan,rot,thick,clay]=['size','scale','center','pan','rot','thickness','clay'].map(loc);
   const buffers=[0,1,2].map(i=>{
     const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.enableVertexAttribArray(i);
     gl.vertexAttribPointer(i,3,gl.FLOAT,false,0,0);return b;
   });
   const index=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
-  const maps=['original','estimate'].map((name,i)=>{
+  const maps=['original','estimate','materialMap'].map((name,i)=>{
     const texture=gl.createTexture();gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,texture);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
@@ -171,6 +173,8 @@ export function renderer(canvas){
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,data.source);gl.generateMipmap(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE1);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,data.w,data.h,0,gl.RGBA,gl.UNSIGNED_BYTE,shape.estimate);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,data.w,data.h,0,gl.RGBA,gl.UNSIGNED_BYTE,data.material.diagnostic);
   }
   function draw(view){
     if(!shape)return;
@@ -187,7 +191,7 @@ export function renderer(canvas){
     camera={C,S,fit,cx,ox:W/2+view.x,oy:H/2+view.y,thickness:view.thickness};
     gl.uniform1f(density,fit*ratio);gl.uniform2f(scale,2*fit/W,-2*fit/H);gl.uniform2f(center,cx,0);
     gl.uniform2f(pan,2*view.x/W,-2*view.y/H);
-    gl.uniform2f(rot,C,S);gl.uniform1f(thick,view.thickness);gl.uniform1i(clay,view.clay?1:0);
+    gl.uniform2f(rot,C,S);gl.uniform1f(thick,view.thickness);gl.uniform1i(clay,view.clay?1:0);gl.uniform1i(tint,view.tint?1:0);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.bindBuffer(gl.ARRAY_BUFFER,buffers[1]);gl.bufferSubData(gl.ARRAY_BUFFER,0,source.elastic.offset);
     gl.drawElements(gl.TRIANGLES,shape.indices.length,gl.UNSIGNED_INT,0);

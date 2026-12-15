@@ -1,7 +1,7 @@
 // Coarse viscoelastic displacement field with fixed rest anchors.
 // Coupling is restricted to foreground, even across the diagonal of a cell.
 const clamp = (v, a, b) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : 0));
-export function makeElastic({w,h,mask,z,soft}) {
+export function makeElastic({w,h,mask,z,soft,material}) {
   const stride = Math.max(2, Math.round(Math.max(w,h)/36));
   const nx = Math.ceil((w-1)/stride)+1, ny = Math.ceil((h-1)/stride)+1;
   const n = nx * ny, count = w*h;
@@ -12,6 +12,15 @@ export function makeElastic({w,h,mask,z,soft}) {
   const sum = new Float32Array(n), weights = new Float32Array(count*4);
   const indices = new Int32Array(count*4);
   const fore = [], nodes = [], edges = [];
+  // Material maps are static for this mesh. Coarse averaging prevents physical
+  // discontinuities at segmentation boundaries; brush softness remains live.
+  const field = (name,lo,hi) => ({
+    data: material?.[name]?.length===count ? material[name] : null,
+    coarse: new Float32Array(n), lo, hi
+  });
+  const anchorField=field('anchor',.6,1.6),
+    couplingField=field('coupling',.4,1.8), dampingField=field('damping',.6,1.5);
+  const fields=[anchorField,couplingField,dampingField];
   let clock = 0, global = 0, energy = 0, unsettled = false;
 
   const on = (x,y) => mask[Math.round(y)*w+Math.round(x)] >= 128;
@@ -42,10 +51,24 @@ export function makeElastic({w,h,mask,z,soft}) {
       const a=(k%2?u:1-u)*(k>=2?v:1-v);
       if(a>0&&active[j]&&joined(x,y,ax[j],ay[j])) {
         weights[4*i+k]=a; indices[4*i+k]=j; sum[j]+=a;
+        if(material) for(const f of fields) {
+          const val=f.data?.[i];
+          if(f.data) f.coarse[j]+=a*(Number.isFinite(val)?clamp(val,f.lo,f.hi):1);
+        }
       }
     }
     // Missing neighbors are stationary (unmodelled thin rim), not renormalized.
 
+  }
+
+  for(const f of fields) for(const i of nodes) {
+    f.coarse[i]=f.data&&sum[i]>0?f.coarse[i]/sum[i]:1;
+  }
+  const edgeRate = new Float32Array(edges.length/2);
+  for(let k=0;k<edges.length;k+=2) {
+    const a=couplingField.coarse[edges[k]], b=couplingField.coarse[edges[k+1]];
+    // Harmonic mean: compliant side limits the force across an interface.
+    edgeRate[k/2]=2*a*b/(a+b);
   }
 
   function reset(){
@@ -75,7 +98,7 @@ export function makeElastic({w,h,mask,z,soft}) {
       for(const i of nodes) {
         const j=i*3, m=mat[i]*global, prox=touch
             ? clamp(1-((ax[i]-touch.x)**2+(ay[i]-touch.y)**2)/(R*R),0,1) : 0;
-        const pull=125*prox*prox*m, anchor= (1-m)*290+34;
+        const pull=125*prox*prox*m, anchor= ((1-m)*290+34)*anchorField.coarse[i];
         const height=clamp((z?.[ay[i]*w+ax[i]]??0)/s*5,0,1);
         const drive=s*(0.64+1.81*height)*m, lateral=pull*2.6;
         force[j]=drive*gx+lateral*drag[0]-(anchor+lateral)*pos[j];
@@ -85,13 +108,13 @@ export function makeElastic({w,h,mask,z,soft}) {
       for(let k=0;k<edges.length;k+=2){
         const a=edges[k]*3,b=edges[k+1]*3;
         for(let c=0;c<3;c++){
-          const spring=68*(pos[b+c]-pos[a+c])+1.5*(vel[b+c]-vel[a+c]);
+          const spring=edgeRate[k/2]*(68*(pos[b+c]-pos[a+c])+1.5*(vel[b+c]-vel[a+c]));
           force[a+c]+=spring; force[b+c]-=spring;
         }
       }
       energy=0;
       for(const i of nodes) {
-        const damp=Math.exp(-(9-5.7*mat[i]*global)*dt0);
+        const damp=Math.exp(-(9-5.7*mat[i]*global)*dampingField.coarse[i]*dt0);
         for(let c=0;c<3;c++){
           const j=i*3+c, cap=s*(c===2?.09:.075);
           vel[j]=(vel[j]+force[j]*dt0)*damp;

@@ -11,7 +11,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.0</small></div>
+  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.1</small></div>
   <button class="primary" id="open"><span class="plus">＋</span> 画像を開く</button>
   <input type="file" accept="image/*" hidden id="file">
   <button id="more" aria-label="メニュー" aria-expanded="false">•••</button>
@@ -50,8 +50,17 @@
       <hr>
       <div class="heading"><h2>やわらかさ</h2><output id="softVal">80%</output></div>
       <input id="soft" aria-label="全体のやわらかさ" type="range" min="0" max="100" value="80">
+      <div class="pair"><button id="parts" class="tinted">AIで部位を分ける</button><label id="partViewRow" for="partView"><input id="partView" type="checkbox"> 部位の色</label></div>
+      <p class="note" id="partsInfo">髪・肌・服などを端末内で分類し、押したときの動きと戻り方を変えます。</p>
+      <div id="partsLegend" hidden aria-label="自動分類の色"></div>
       <div class="pair"><button id="material">部分を塗る</button><button id="shake">揺らしてみる</button></div>
       <div class="row"><label for="idle">自然な揺れ</label><input type="checkbox" role="switch" id="idle"></div>
+      <details id="advanced">
+        <summary>凹凸の補正</summary>
+        <div class="row" id="foldsRow" hidden><label for="folds">AIのくぼみ・折れ目</label><input type="checkbox" role="switch" id="folds" checked></div>
+        <div class="row" id="shadowRow" hidden><label for="shadow">同じ部位の陰影を使う</label><input type="checkbox" role="switch" id="shadow"></div>
+        <p class="note">AI深度に根拠があるときに、くぼみを強調します。陰影は弱い補助です。模様が浮いて見えるときはオフに。</p>
+      </details>
       <hr>
       <p class="note"><strong>画像は端末の外に送りません。</strong><br>一枚絵の輪郭から手前側の厚みを推定。横から見える色は周囲の色で補い、背面は作りません。</p>
     </div>

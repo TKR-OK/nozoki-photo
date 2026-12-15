@@ -100,3 +100,14 @@ dialog::backdrop{background:#20203b50}
   .pair>*{font-size:12px}
 }
 @media(max-width:368px){.brand span{display:none}.angles button,.seg button{min-width:31px;padding:0 4px}}
+
+#partsInfo{margin:6px 0 10px}
+#partViewRow{display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600}
+#partView{appearance:auto;width:16px;height:16px;padding:0;accent-color:var(--purple)}
+#partView:before{content:none}
+#partsLegend{display:flex;gap:3px 10px;flex-wrap:wrap;border-radius:10px;padding:8px 10px;background:#f8f7fd;margin:0 0 10px}
+#partsLegend span{font-size:11px;line-height:1.7}
+#partsLegend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+#advanced{margin-top:12px;padding:10px 12px;background:#f8f7fc;border-radius:10px;font-size:12px}
+#advanced summary{cursor:pointer;font-weight:600}
+#advanced .row{font-size:13px}
