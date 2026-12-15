@@ -62,8 +62,9 @@ def bind(m):
     rad=max(math.dist(m[0][i:i+3],center) for i in range(0,len(m[0]),3))
     uniform(program,'uCenter',center);uniform(program,'uScale',[.88/rad,.88/rad]);uniform(program,'uDepthScale',[.88/rad])
     return len(ix)
-def turn(count,angle,photo=True,soft=(0,0,0),hard=(0,0,0),response=0):
+def turn(count,angle,photo=True,soft=(0,0,0),hard=(0,0,0),response=0,face=(0,0)):
     a=math.radians(angle)
+    uniform(program,'uVolumeEyeA',[.5,.50,.11,.09]);uniform(program,'uVolumeEyeB',[0,0,0,0]);uniform(program,'uVolumeLip',[.5,.65,.09,.065]);uniform(program,'uVolumeFaceAnim',face)
     uniform(program,'uFlexMotion',soft);uniform(program,'uFlexQuick',hard)
     gl('VertexAttrib1f',None,U,F)(4,response)
     uniform(program,'uTurn',[math.cos(a),math.sin(a)])
@@ -109,6 +110,23 @@ for label,m in zip(('sphere','ellipse'),meshes):
         assert turn(n,0,soft=(.12,0,0),hard=(.06,0,0),response=.25) not in (pics[0],flex)
         assert turn(n,0,response=1)==pics[0]
     images+=pics
+# A source texture with measurable bands, applied through production GLSL.
+gl('ActiveTexture',None,U)(0x84C0)
+gl('BindTexture',None,U,U)(0x0DE1,tex)
+stripe=bytes(v for y in range(96) for v in (32+(y*71)%200,20+(y*19)%210,35+(y*83)%200,255))
+gl('TexImage2D',None,U,I,I,I,I,I,U,U,P)(0x0DE1,0,0x8058,1,96,0,0x1908,0x1401,(c.c_ubyte*len(stripe)).from_buffer_copy(stripe))
+n=bind(meshes[0])
+def changed(a,b):
+    return [(i//4%size,i//4//size) for i in range(0,len(a),4) if a[i:i+4]!=b[i:i+4]]
+plain=turn(n,0)
+eyes=changed(plain,turn(n,0,face=(.95,0)))
+mouth=changed(plain,turn(n,0,face=(0,1)))
+print('changed shaded eye/mouth pixels',len(eyes),len(mouth))
+assert len(eyes)>30 and len(mouth)>12
+assert max(x for x,y in eyes)-min(x for x,y in eyes)<68
+assert max(y for x,y in mouth)<126
+assert turn(n,90)==turn(n,90,face=(1,1))
+assert turn(n,0,False)==turn(n,0,False,face=(1,1))
 if len(sys.argv)>2:
     from PIL import Image,ImageDraw
     sheet=Image.new('RGB',(5*size,2*(size+25)),(17,23,32))
