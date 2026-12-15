@@ -13,7 +13,7 @@ const code = block('let anim = null;', 'function hudText()') + block('function c
 function fixture() {
   const stub = `
   let now=0, seq=0, dirty=false, img={}, rigEdit=false, drawsGL=0, overlays=0, rigSteps=0, dts=[], timeouts=0;
-  const PUPPET_TOOLS_ENABLED=false;let layerDemo=null;function endLayerDemo(){}let focalPicking=false,tapTimer=null,lastTap={t:0};
+  const CHARACTER_TOOLS_ENABLED=true;let layerDemo=null;function endLayerDemo(){}let focalPicking=false,tapTimer=null,lastTap={t:0};
   const ptrs=new Map();const view={zoom:1,ax:.5,ay:.5}, look={x:0,y:0};let lookSrc='なし';
   const motion={acc:[1,2],w:[0,0,1]}, phys={lv:[9,8],lastLook:[9,8],roll0:.5};
   const fX={x:15,dx:3,filter(x){this.x=x;return x}},fY={...fX};
@@ -54,7 +54,7 @@ test('作品棚を開くと予約と描画・揺れが止まり、閉じると1�
   x.advance(1000);
   assert.equal(x.count(),0);assert.equal(x.paint(),0);assert.equal(x.rigSteps(),0);
   x.closeShelf();x.closeShelf();assert.equal(x.count(),1);
-  x.advance(1016);assert.equal(x.paint(),1);assert.equal(x.rigSteps(),0);assert.equal(x.count(),1);
+  x.advance(1016);assert.equal(x.paint(),1);assert.equal(x.rigSteps(),1);assert.equal(x.count(),1);
   assert.ok(Math.abs(x.lastDt()-.016)<1e-9);
 });
 test("立体ビューで背後の鑑賞を停止、閉じると再開",()=>{

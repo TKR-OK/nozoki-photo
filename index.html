@@ -190,13 +190,23 @@
     .volume-top{grid-column:1/-1}.volume-controls{overflow:auto;align-content:center}
     .volume-turn .btn{padding-inline:6px;font-size:.80rem}
   }
+
+  #btnRecenter{position:fixed;z-index:6;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));min-height:44px;background:rgba(18,20,26,.83)}
+  body:has(#bar[hidden]) #btnRecenter,body.setup-open #btnRecenter,body.rig-edit #btnRecenter,body.tilt-preview #btnRecenter,body:has(#panel.open,#shelf:not([hidden])) #btnRecenter{display:none}
+  #volumeStage{position:relative;min-width:0;min-height:0;overflow:hidden}
+  #volumeBrushLayer:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;background:#10141b}
+  #volumeBrushCanvas{position:static;display:block;max-width:100%;max-height:100%;touch-action:none}
+  .volume-details>summary{min-height:36px;padding-block:7px}
+  .volume-controls{max-height:48dvh;overflow:auto;overscroll-behavior:contain}
+  @media(max-height:480px) and (min-width:620px){.volume-controls{max-height:none;align-content:start}}
+  @media(max-width:500px){#btnRecenter{top:auto;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 63px);font-size:.83rem}}
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
 
 <div id="start">
-  <h1>Nozomi-photo<small>試作 v0.13.0</small></h1>
+  <h1>Nozomi-photo<small>試作 v0.14.0</small></h1>
   <p>写真を傾けて見る、被写体の前半面を作って横から見る。</p>
   <div class="row" id="startStep1"><button class="btn" id="btnBegin">傾きを使う（任意）</button></div>
   <div class="row" id="startStep2"><button class="btn primary" id="btnVolumeSample" type="button" aria-haspopup="dialog">立体サンプル</button>
@@ -210,11 +220,12 @@
 
 <nav id="bar" hidden aria-label="作業メニュー">
   <button class="btn" id="viewMode" type="button" aria-controls="viewTray" aria-expanded="false">鑑賞</button>
-  <button class="btn primary" id="createMode" aria-controls="setupGuide">立体化</button>
-  <button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">作品棚・詳細</button>
+  <button class="btn primary" id="createMode" aria-controls="setupGuide">作る</button>
+  <button class="btn" id="btnSettings" aria-controls="panel" aria-expanded="false">作品棚</button>
 </nav>
 <button class="btn" id="showTaskMenu" type="button" aria-controls="bar" hidden>操作を表示</button>
-<aside id="viewTray" hidden aria-label="鑑賞の道具"><div class="task-actions"><strong>鑑賞</strong><button class="btn" id="viewClean" type="button">写真だけ表示</button></div><p>ピンチで拡大。写真をタップすると操作を隠せます。</p><div class="task-actions"><button class="btn" id="btnMotion">傾き: オフ</button><button class="btn" id="btnRecenter">基準リセット</button><button class="btn" id="tiltStart" disabled>傾き試写（8秒）</button><button class="btn" id="btnViewVolumeSample" type="button" aria-haspopup="dialog">立体サンプル</button></div></aside>
+<button class="btn" id="btnRecenter">傾きの基準を戻す</button>
+<aside id="viewTray" hidden aria-label="鑑賞の道具"><div class="task-actions"><strong>鑑賞</strong><button class="btn" id="viewClean" type="button">写真だけ表示</button></div><p>ピンチで拡大。写真をタップすると操作を隠せます。</p><div class="task-actions"><button class="btn" id="btnMotion">傾き: オフ</button><button class="btn" id="tiltStart" disabled>傾き試写（8秒）</button><button class="btn" id="btnViewVolumeSample" type="button" aria-haspopup="dialog">立体サンプル</button></div></aside>
 <section id="tiltPreview" aria-label="傾き試写" hidden>
   <div class="rows"><strong>傾き試写</strong><button class="btn" id="tiltPlay">一時停止</button><button class="btn" id="tiltClose">終了</button><output id="tiltTime">0.0秒</output></div>
   <input id="tiltSeek" type="range" min="0" max="8" step="0.1" value="0" aria-label="傾き試写の位置（秒）">
@@ -239,9 +250,9 @@
   <p id="shelfMessage" role="status"></p><div id="shelfGrid"></div>
   <input type="file" id="shelfRelink" accept="image/*" hidden>
 </section>
-<aside id="setupGuide" hidden aria-label="被写体を立体にする">
+<aside id="setupGuide" hidden aria-label="作品を作る">
   <div class="lab"><b id="setupTitle"></b><button class="btn" id="btnSetupClose">閉じる</button></div>
-  <ol id="setupReadiness" aria-label="立体化の進み具合"><li data-ready="depth">深度</li><li data-ready="cut">輪郭</li><li data-ready="volume">立体ビュー</li></ol><p class="note" id="setupStatus" role="status"></p>
+  <ol id="setupReadiness" aria-label="作品作りの進み具合"><li data-ready="depth">深度</li><li data-ready="cut">輪郭</li><li data-ready="character">骨格・表情（任意）</li><li data-ready="volume">立体ビュー</li></ol><p class="note" id="setupStatus" role="status"></p>
   <div id="setupDepth" class="setupRow" hidden><button class="btn" id="btnSetupRead">深度マップを選ぶ</button><button class="btn" id="btnSetupEstimate">AIで深度を作る</button></div>
   <div id="setupFocal" class="setupRow" hidden>
     <label class="chk"><input type="checkbox" id="setupAutoFocal">焦点を自動で合わせる</label>
@@ -250,6 +261,7 @@
       <input id="setupFocalRange" aria-label="焦点の奥行き" type="range" min="0" max="1" step="0.01">
       <button class="btn" data-step="setupFocalRange" data-delta="1" aria-label="焦点を0.01増やす">＋</button><output id="setupFocalOut"></output></div>
   </div>
+<div id="setupRig" class="setupRow"><p class="note">骨格・目・口を調整すると、写真鑑賞で自然な動きが使えます。立体ビューだけなら省略できます。</p><button class="btn" id="btnRig">骨格・表情を設定</button></div>
   <div class="setupRow">
     <button class="btn" id="btnSetupPrev">戻る</button><button class="btn" id="btnSetupEdit" hidden>調整する</button>
     <button class="btn primary" id="btnSetupNext">次へ</button><button class="btn" id="btnSetupVolumeSample" type="button" aria-haspopup="dialog">立体サンプル</button>
@@ -269,6 +281,70 @@
   <div class="row">
         <button class="btn" id="btnFit">全体を表示</button>
     <button class="btn primary" id="btnRigDone">完了</button>
+  </div>
+<span class="seg" aria-label="基本の編集"><button class="btn" data-emode="cut">切り抜き</button><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="arrows">動点</button></span>
+  <details class="editor-secondary"><summary>表情と反応の調整</summary><span class="seg" aria-label="微調整"><button class="btn" data-emode="head">頭部ワイヤー</button><button class="btn" data-emode="eyes" hidden>目</button><button class="btn" data-emode="mouth" hidden>口</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button></span></details>
+  <div class="row" id="arrowTools" hidden>
+    <label class="grp">動点<select id="arrowSelect"></select></label>
+    <label class="grp">方向<select id="arrowMode"><option value="one">一方向</option><option value="both">双方向</option></select></label>
+    <label class="grp">速さ<input type="range" id="arrowSpeed" min="0.1" max="2" value="0.5" step="0.1"><output id="arrowRate"></output></label>
+    <label class="grp">開始の遅れ<input type="range" id="arrowDelay" min="0" max="5" step="0.05" value="0"><output id="arrowDelayOut"></output></label>
+    <label class="grp">パターン<select id="arrowPattern"><option value="smooth">なめらか</option><option value="even">一定</option><option value="pulse">間をおく</option></select></label>
+    <button class="btn" id="arrowRemove">選んだ動点を外す</button>
+    <button class="btn" id="arrowPreview" aria-pressed="false">プレビュー再生</button>
+    <button class="btn" id="arrowRestart">先頭から再生</button>
+    <output id="arrowClock" hidden></output>
+    <label class="grp"><input type="checkbox" id="arrowPlay" checked>閲覧中に再生</label>
+  </div>
+  <div class="row" id="headTools" hidden>
+    <button class="btn" id="headAuto">AIで頭部マップを合わせる</button>
+    <label class="grp">編集する点<select id="headPointMode"><option value="outline">頭の輪郭</option><option value="face">目・鼻・耳・口</option></select></label>
+    <button class="btn" id="headTemplate">骨格から頭の範囲を作る</button>
+    <label class="grp">境目のぼかし<input type="range" id="headFeather" min="10" max="85" value="32"><output></output></label>
+    <label class="grp">頭の傾き<input type="range" id="headRoll" min="-60" max="60" value="0"><output>0°</output></label>
+    <label class="grp">回転プレビュー<input type="range" id="headPreview" min="-25" max="25" value="0"><output>0°</output></label>
+    <label class="grp">立体の高さ<input type="range" id="headHeight" min="20" max="180" value="100"><output></output></label>
+  </div>
+  <div class="row" id="boneTools">
+    <button class="btn" id="btnRigAuto">骨格をAIで推定</button>
+    <button class="btn" id="btnRigAutoWorker">骨格を別処理で推定（試験）</button>
+    <button class="btn" id="btnRigTpl">ひな形</button>
+    <button class="btn" id="btnPins" aria-pressed="false" hidden>ピン留め</button>
+    <label class="btn">骨格JSON<input type="file" id="fileRig" accept=".json,application/json" class="vh"></label>
+    <span class="grp" id="rigParts">使う部位
+      <button class="btn" data-part="head">頭</button><button class="btn" data-part="body">胴</button><button class="btn" data-part="arms">腕</button><button class="btn" data-part="legs">脚</button>
+    </span>
+    <label id="boneChoice">使う骨（画面の左右） <select id="boneSelect"></select> <input type="checkbox" id="boneEnabled">有効</label>
+    <button class="btn" id="btnRigClear">骨格を外す</button>
+  </div>
+  <div class="row" id="pinTools" hidden>
+    <label class="grp">固定方法<select id="pinMode"><option value="position">位置のみ</option><option value="full">完全固定</option></select></label>
+    <button class="btn" id="pinAdd">新しく置く</button>
+    <button class="btn" id="pinRemove">選んだピンを外す</button>
+  </div>
+  <div class="row" id="softTools" hidden>
+    <span class="grp">柔らかさ<b id="softName"></b><input type="range" id="softVal" min="0" max="3" step="0.1" value="1"><output id="softOut"></output></span>
+    <label class="grp"><input type="checkbox" id="softPair" checked>左右そろえる</label>
+    <button class="btn" id="btnSoftAll">すべて標準</button>
+  </div>
+  <div class="row" id="eyeTools" hidden>
+    <button class="btn" id="btnEyeAuto">目を自動検出</button>
+    <button class="btn" id="btnSeedFace">頭の骨格から両目・口を一括配置</button>
+    <details><summary>点を個別に置く</summary>
+    <label class="grp">目<select id="editEye"><option value="0">画面左</option><option value="1">画面右</option></select></label>
+    <label class="grp">輪郭の点<select id="eyePoint"><option value="0">左端</option><option value="1">上</option><option value="2">右端</option><option value="3">下</option></select></label>
+    <button class="btn" id="btnPlaceEye">選んだ点を置く</button></details>
+    <label id="mouthRestLabel" hidden>元の口 <select id="mouthRest"><option value="auto">自動</option><option value="open">開いている</option><option value="closed">閉じている</option></select></label>
+    <button class="btn" id="btnMouthPreview" hidden>口の動きを確認</button>
+    <output id="eyeStatus" class="grp" role="status"></output>
+  </div>
+  <div class="row" id="paintTools" hidden>
+    <span class="seg" id="brushMat"><button class="btn" data-mat="hang"><i class="chip" style="background:#ff9628"></i>髪・布</button><button class="btn" data-mat="soft"><i class="chip" style="background:#46c8ff"></i>やわらか</button><button class="btn" data-mat="erase">消す</button></span>
+    <span class="grp">太さ<input type="range" id="brushSize" min="8" max="160" step="1" value="44"></span>
+    <label class="grp" for="hangGain">髪・布の揺れ<input id="hangGain" type="range" data-k="hangGain" min="0" max="2" step="0.05" data-fmt="倍"><output></output></label>
+    <label class="grp" for="softGain">やわらかの揺れ<input id="softGain" type="range" data-k="softGain" min="0" max="2" step="0.05" data-fmt="倍"><output></output></label>
+    <button class="btn" id="btnUndo">戻す</button>
+    <button class="btn" id="btnClearMask">全部消す</button>
   </div>
   <div class="row" id="cutTools" hidden>
     <button class="btn" id="btnCutAI">AIで人物の輪郭を作る</button>
@@ -290,7 +366,7 @@
 
 <div id="panel">
   
-  <h2>作品棚・詳細 <button class="btn" id="btnClose">閉じる</button></h2>
+  <h2>作品棚と設定 <button class="btn" id="btnClose">閉じる</button></h2>
 <div class="task-actions"><button class="btn" id="shelfOpen">作品棚</button><button class="btn" id="fileOpen">画像を開く</button></div><details class="task-section"><summary>画像の準備・補完</summary><div>
   <button class="btn" id="btnShowSetup">立体化の準備</button>
   <label class="chk"><input type="checkbox" data-k="setupOnOpen">新しい画像で立体化の準備を開く</label>
@@ -332,9 +408,28 @@
   <div class="field"><div class="lab"><span>画面の向きの補正</span></div>
     <select data-k="orient"><option value="auto">自動</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
   <p class="note">傾けた向きと動く向きが90°ずれるときに切り替えます。「情報を表示」に今の判定が出ます。</p></div></details>
+  <details class="task-section"><summary>人物の動き・表情（写真鑑賞）</summary><div>
+  <p class="note">写真鑑賞で使う全体設定です。骨格・目・口の位置は「作る」で作品ごとに調整します。「自然な窓」の間は動きません。</p><label class="chk"><input type="checkbox" data-k="rigOn">人物の揺れを有効にする</label>  <div class="field"><div class="lab"><span>体の揺れの強さ</span><output></output></div>
+    <input type="range" data-k="sway" min="0" max="2" step="0.05"></div>
+  <div class="field"><div class="lab"><span>縦揺れの強さ</span><output></output></div>
+    <input type="range" data-k="bounce" min="0" max="2" step="0.05"></div>
+  <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
+  <label class="chk"><input type="checkbox" data-k="gestures">ときどき首をかしげる・まばたきする</label>
+  <label class="chk"><input type="checkbox" data-k="mouthMotion">ときどき口元を動かす</label>
+  <div class="field"><div class="lab"><label for="headYaw">頭を左右に向ける角度</label><output></output></div>
+    <input id="headYaw" type="range" data-k="headYaw" min="0" max="15" step="1" data-fmt="°"></div>
+  <div class="field"><div class="lab"><label for="headPitch">頭を上下に向ける角度</label><output></output></div>
+    <input id="headPitch" type="range" data-k="headPitch" min="0" max="12" step="1" data-fmt="°"></div>
+  <div class="field"><div class="lab"><label for="eyeTravel">視線の移動量</label><output></output></div>
+    <input id="eyeTravel" type="range" data-k="eyeTravel" min="0" max="15" step="1" data-fmt="%"></div>
+<details class="task-section"><summary>呼吸とまばたきの詳しい設定</summary><div>  <div class="field"><div class="lab"><label for="breathRate">息づかいの頻度</label><output></output></div><input id="breathRate" type="range" data-k="breathRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
+  <div class="field"><div class="lab"><label for="breathGain">息づかいの大きさ</label><output></output></div><input id="breathGain" type="range" data-k="breathGain" min="0" max="3" step="0.1" data-fmt="倍"></div>
+  <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
+  <div class="field"><div class="lab"><label for="blinkGain">まばたきの大きさ</label><output></output></div><input id="blinkGain" type="range" data-k="blinkGain" min="0" max="1" step="0.05" data-fmt="倍"></div>
+</div></details></div></details>
   <details class="task-section"><summary>切り抜きと影</summary><div><h3>切り抜きと影</h3><div class="field"><div class="lab"><label for="edgeBlur">人物の縁のぼかし</label><output></output></div>
     <input id="edgeBlur" type="range" data-k="edgeBlur" min="0" max="2" step="0.1" data-fmt="%"></div>
-  <label class="chk"><input type="checkbox" data-k="cutOn">人物を切り抜いて、背景を固定する（「立体化」→「輪郭」で範囲を作った画像）</label>
+  <label class="chk"><input type="checkbox" data-k="cutOn">人物を切り抜いて、背景を固定する（「作る」で輪郭を用意した作品）</label>
   <div class="field"><div class="lab"><span>影の濃さ</span><output></output></div>
     <input type="range" data-k="shadow" min="0" max="1" step="0.05"></div>
   <div class="field"><div class="lab"><span>影のぼかし（切り抜いた人物の影の幅）</span><output></output></div>
@@ -355,73 +450,9 @@
   <p class="note" id="ver"></p>
 </div>
 
-<div id="retiredMotionControls" hidden inert aria-hidden="true"><aside id="motionTray" hidden aria-label="動かす"><div class="task-actions"><strong>動かす</strong><button class="btn" id="closeMotionTray" type="button">閉じる</button></div><p>骨格や動点がある画像は、人物を触って動きを確認できます。</p><label class="chk"><input type="checkbox" data-k="rigOn">人物の揺れを有効にする</label><label class="chk"><input type="checkbox" id="layerEnabled">顔・胴・腕・手の前後を分ける</label><p id="motionPrereq" class="note" role="status"></p><div class="task-actions"><button class="btn" id="btnRig">骨格・動点を編集</button></div><div id="motionDepthDock"></div><div id="sampleQuick"><button class="btn" id="layerSample" hidden>人物試写：手前と奥</button>
+<div id="retiredMotionControls" hidden inert aria-hidden="true"><aside id="motionTray" hidden aria-label="動かす"><div class="task-actions"><strong>動かす</strong><button class="btn" id="closeMotionTray" type="button">閉じる</button></div><p>骨格や動点がある画像は、人物を触って動きを確認できます。</p><label class="chk"><input type="checkbox" id="layerEnabled">顔・胴・腕・手の前後を分ける</label><p id="motionPrereq" class="note" role="status"></p><div class="task-actions"></div><div id="motionDepthDock"></div><div id="sampleQuick"><button class="btn" id="layerSample" hidden>人物試写：手前と奥</button>
   <output id="layerSampleStatus" role="status" hidden></output></div></aside>
 <div id="viewerDepthDock"><div id="armDepthControls" class="seg" aria-label="手足を動かす奥行き" hidden><button class="btn on" id="armFront" aria-pressed="true">手前</button><button class="btn" id="armBack" aria-pressed="false">奥側</button></div></div>
-<span class="seg" aria-label="基本の編集"><button class="btn" data-emode="cut">切り抜き</button><button class="btn" data-emode="bone">骨格</button><button class="btn" data-emode="arrows">動点</button></span>
-  <details class="editor-secondary"><summary>おもな微調整</summary><span class="seg" aria-label="微調整"><button class="btn" data-emode="head">頭部ワイヤー</button><button class="btn" data-emode="eyes" hidden>目</button><button class="btn" data-emode="mouth" hidden>口</button><button class="btn" data-emode="paint">揺れる範囲を塗る</button></span></details>
-  <div class="row" id="arrowTools" hidden>
-    <label class="grp">動点<select id="arrowSelect"></select></label>
-    <label class="grp">方向<select id="arrowMode"><option value="one">一方向</option><option value="both">双方向</option></select></label>
-    <label class="grp">速さ<input type="range" id="arrowSpeed" min="0.1" max="2" value="0.5" step="0.1"><output id="arrowRate"></output></label>
-    <label class="grp">開始の遅れ<input type="range" id="arrowDelay" min="0" max="5" step="0.05" value="0"><output id="arrowDelayOut"></output></label>
-    <label class="grp">パターン<select id="arrowPattern"><option value="smooth">なめらか</option><option value="even">一定</option><option value="pulse">間をおく</option></select></label>
-    <button class="btn" id="arrowRemove">選んだ動点を外す</button>
-    <button class="btn" id="arrowPreview" aria-pressed="false">プレビュー再生</button>
-    <button class="btn" id="arrowRestart">先頭から再生</button>
-    <output id="arrowClock" hidden></output>
-    <label class="grp"><input type="checkbox" id="arrowPlay" checked>閲覧中に再生</label>
-  </div>
-  <div class="row" id="headTools" hidden>
-    <button class="btn" id="headAuto">AIで頭部マップを合わせる</button>
-    <label class="grp">編集する点<select id="headPointMode"><option value="outline">頭の輪郭</option><option value="face">目・鼻・耳・口</option></select></label>
-    <button class="btn" id="headTemplate">骨格から頭の範囲を作る</button>
-    <label class="grp">境目のぼかし<input type="range" id="headFeather" min="10" max="85" value="32"><output></output></label>
-    <label class="grp">頭の傾き<input type="range" id="headRoll" min="-60" max="60" value="0"><output>0°</output></label>
-    <label class="grp">回転プレビュー<input type="range" id="headPreview" min="-25" max="25" value="0"><output>0°</output></label>
-    <label class="grp">立体の高さ<input type="range" id="headHeight" min="20" max="180" value="100"><output></output></label>
-  </div>
-  <div class="row" id="boneTools">
-    <button class="btn" id="btnRigAuto">自動で推定</button>
-    <button class="btn" id="btnRigAutoWorker">操作を続けながら推定（試験）</button>
-    <button class="btn" id="btnRigTpl">ひな形</button>
-    <button class="btn" id="btnPins" aria-pressed="false" hidden>ピン留め</button>
-    <label class="btn">骨格JSON<input type="file" id="fileRig" accept=".json,application/json" class="vh"></label>
-    <span class="grp" id="rigParts">使う部位
-      <button class="btn" data-part="head">頭</button><button class="btn" data-part="body">胴</button><button class="btn" data-part="arms">腕</button><button class="btn" data-part="legs">脚</button>
-    </span>
-    <label id="boneChoice">使う骨（画面の左右） <select id="boneSelect"></select> <input type="checkbox" id="boneEnabled">有効</label>
-    <button class="btn" id="btnRigClear">骨格を外す</button>
-  </div>
-  <div class="row" id="pinTools" hidden>
-    <label class="grp">固定方法<select id="pinMode"><option value="position">位置のみ</option><option value="full">完全固定</option></select></label>
-    <button class="btn" id="pinAdd">新しく置く</button>
-    <button class="btn" id="pinRemove">選んだピンを外す</button>
-  </div>
-  <div class="row" id="softTools" hidden>
-    <span class="grp">柔らかさ<b id="softName"></b><input type="range" id="softVal" min="0" max="3" step="0.1" value="1"><output id="softOut"></output></span>
-    <label class="grp"><input type="checkbox" id="softPair" checked>左右そろえる</label>
-    <button class="btn" id="btnSoftAll">すべて標準</button>
-  </div>
-  <div class="row" id="eyeTools" hidden>
-    <button class="btn" id="btnEyeAuto">目を自動検出</button>
-    <button class="btn" id="btnSeedFace">頭の骨格から両目・口を一括配置</button>
-    <details><summary>点を個別に置く</summary>
-    <label class="grp">目<select id="editEye"><option value="0">画面左</option><option value="1">画面右</option></select></label>
-    <label class="grp">輪郭の点<select id="eyePoint"><option value="0">左端</option><option value="1">上</option><option value="2">右端</option><option value="3">下</option></select></label>
-    <button class="btn" id="btnPlaceEye">選んだ点を置く</button></details>
-    <label id="mouthRestLabel" hidden>元の口 <select id="mouthRest"><option value="auto">自動</option><option value="open">開いている</option><option value="closed">閉じている</option></select></label>
-    <button class="btn" id="btnMouthPreview" hidden>口の動きを確認</button>
-    <output id="eyeStatus" class="grp" role="status"></output>
-  </div>
-  <div class="row" id="paintTools" hidden>
-    <span class="seg" id="brushMat"><button class="btn" data-mat="hang"><i class="chip" style="background:#ff9628"></i>髪・布</button><button class="btn" data-mat="soft"><i class="chip" style="background:#46c8ff"></i>やわらか</button><button class="btn" data-mat="erase">消す</button></span>
-    <span class="grp">太さ<input type="range" id="brushSize" min="8" max="160" step="1" value="44"></span>
-    <label class="grp" for="hangGain">髪・布の揺れ<input id="hangGain" type="range" data-k="hangGain" min="0" max="2" step="0.05" data-fmt="倍"><output></output></label>
-    <label class="grp" for="softGain">やわらかの揺れ<input id="softGain" type="range" data-k="softGain" min="0" max="2" step="0.05" data-fmt="倍"><output></output></label>
-    <button class="btn" id="btnUndo">戻す</button>
-    <button class="btn" id="btnClearMask">全部消す</button>
-  </div>
 <details class="task-section"><summary>人物の動き・切り抜き</summary><div><h3>人物の多層立体</h3>
   <div id="layerFields" hidden>
     <label class="grp">部位<select id="layerPart"></select></label>
@@ -431,19 +462,6 @@
     <p class="note">「動く写真」で人物の揺れがオンのときに表示します。「自然な窓」では人物を動かしません。顔の裏や写真に写っていない部分は復元しません。</p>
   </div>
   
-  <div class="field"><div class="lab"><span>体の揺れの強さ</span><output></output></div>
-    <input type="range" data-k="sway" min="0" max="2" step="0.05"></div>
-  <div class="field"><div class="lab"><span>縦揺れの強さ</span><output></output></div>
-    <input type="range" data-k="bounce" min="0" max="2" step="0.05"></div>
-  <label class="chk"><input type="checkbox" data-k="idle">呼吸と小さなゆらぎ</label>
-  <label class="chk"><input type="checkbox" data-k="gestures">ときどき首をかしげる・まばたきする</label>
-  <label class="chk"><input type="checkbox" data-k="mouthMotion">ときどき口元を動かす</label>
-  <div class="field"><div class="lab"><label for="headYaw">頭を左右に向ける角度</label><output></output></div>
-    <input id="headYaw" type="range" data-k="headYaw" min="0" max="15" step="1" data-fmt="°"></div>
-  <div class="field"><div class="lab"><label for="headPitch">頭を上下に向ける角度</label><output></output></div>
-    <input id="headPitch" type="range" data-k="headPitch" min="0" max="12" step="1" data-fmt="°"></div>
-  <div class="field"><div class="lab"><label for="eyeTravel">視線の移動量</label><output></output></div>
-    <input id="eyeTravel" type="range" data-k="eyeTravel" min="0" max="15" step="1" data-fmt="%"></div>
   <label class="chk"><input type="checkbox" data-k="puppetDrag">切り抜いた人物の骨格をドラッグで動かす</label>
   <div class="field"><div class="lab"><label for="pullReach">引っ張れる距離</label><output></output></div>
     <input id="pullReach" type="range" data-k="pullReach" min="0.2" max="1.6" step="0.05" data-fmt="倍"></div>
@@ -465,15 +483,11 @@
     <div class="field"><div class="lab"><label for="armDepth">前後に動かす深さ</label><output></output></div><input id="armDepth" type="range" min="35" max="135" step="1"></div>
   </div>
   <p class="note" id="armMeshHint">切り抜きと肩・ひじ・手首の骨格が必要です。</p>
-  <div class="field"><div class="lab"><label for="breathRate">息づかいの頻度</label><output></output></div><input id="breathRate" type="range" data-k="breathRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
-  <div class="field"><div class="lab"><label for="breathGain">息づかいの大きさ</label><output></output></div><input id="breathGain" type="range" data-k="breathGain" min="0" max="3" step="0.1" data-fmt="倍"></div>
-  <div class="field"><div class="lab"><label for="blinkRate">まばたきの頻度</label><output></output></div><input id="blinkRate" type="range" data-k="blinkRate" min="0" max="3" step="0.1" data-fmt="倍"></div>
-  <div class="field"><div class="lab"><label for="blinkGain">まばたきの大きさ</label><output></output></div><input id="blinkGain" type="range" data-k="blinkGain" min="0" max="1" step="0.05" data-fmt="倍"></div>
   <p class="note">頭の骨格があると首が動きます。まばたきには両目の位置を使います。以前の画像は「動き」で骨格を再推定すると目の位置も保存されます。</p>
   <p class="note">傾けた速さ、本体を揺すった動き、画面を回した角度に合わせて、頭・胴・腕・脚が少し遅れて揺れます。縦揺れは体ごと上下に弾み、脚は縮みます。塗った範囲は、それぞれ別のばねで揺れます。</p></div></details></div>
 <dialog id="volumeDialog" aria-labelledby="volumeHeading">
   <div class="volume-top"><h2 id="volumeHeading">前半面を立体で見る</h2><button class="btn" type="button" id="volumeClose" autofocus>閉じる</button></div>
-  <canvas id="volumeCanvas" tabindex="0" aria-describedby="volumeHint" aria-label="立体画像。横にドラッグ、または左右キーで回転"></canvas>
+<div id="volumeStage"><canvas id="volumeCanvas" tabindex="0" aria-describedby="volumeHint" aria-label="立体画像。横にドラッグ、または左右キーで回転"></canvas><div id="volumeBrushLayer" hidden><canvas id="volumeBrushCanvas" aria-label="正面画像で軟らかさを塗る"></canvas></div></div>
   <div class="volume-controls">
     <div class="volume-turn" aria-label="見る角度">
       <button class="btn" data-volume-angle="-90" aria-pressed="false">左90°</button>
@@ -485,6 +499,19 @@
     <label class="volume-range">角度 <input id="volumeAngle" type="range" min="-90" max="90" step="1" value="0"><output id="volumeAngleTxt">正面（0°）</output></label>
     <div class="volume-options"><button class="btn" id="volumeStyle" type="button" aria-pressed="false">形だけ見る</button>
       <label class="volume-range">厚みの推定 <input id="volumeThickness" type="range" min=".45" max="1.55" step=".05" value="1"></label></div>
+    <details class="task-section volume-details" id="volumeSoftControls"><summary>立体のやわらかさ</summary><div>
+      <label class="chk"><input type="checkbox" id="volumeDynamics">立体を自然に揺らす</label>
+      <label class="volume-range">全体のやわらかさ <input type="range" id="volumeSoftness" min="0" max="2" step=".05" value="1"></label>
+      <div class="volume-options"><button type="button" class="btn" id="volumeBrush" aria-pressed="false">部分をブラシで調整</button></div>
+      <div id="volumeBrushTools" hidden><div class="volume-options">
+        <label class="grp">ブラシ <select id="volumeBrushTone"><option value="soft">柔らかく</option><option value="hard">硬く</option><option value="erase">消しゴム</option></select></label>
+        <label class="volume-range">濃さ <input type="range" id="volumeBrushStrength" min="0" max="1" step=".05" value=".75"></label>
+        <button type="button" class="btn" id="volumeBrushUndo">一筆戻す</button>
+        <button type="button" class="btn" id="volumeBrushReset">塗りを初期化</button>
+      </div></div>
+      <p class="note">立体ビューだけの調整です。何も塗らない部分は深度から決まります。</p>
+      <p class="note" id="volumeSoftStatus" role="status"></p>
+    </div></details>
     <div class="volume-options" id="volumeAiOptions">
       <button type="button" class="btn" id="volumeAi" disabled>AIで凹凸を再推定（試験）</button>
       <button type="button" class="btn" id="volumeAiCancel" hidden>中止</button>
@@ -496,8 +523,10 @@
   </div>
 </dialog>
 <script type="module">
-const VERSION = '0.13.0';
-const PUPPET_TOOLS_ENABLED = false;
+const VERSION = '0.14.0';
+const CHARACTER_TOOLS_ENABLED = true;
+// 旧部位分割は関節・接触の割れのため無効。保存データは残す。
+const SEGMENTED_PUPPET_ENABLED = false;
 const MODEL_ID = 'onnx-community/depth-anything-v2-small';
 const TJS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
@@ -521,6 +550,7 @@ const DEFAULTS = {
   maxSide: 4096, renderScale: 2, depthInvert: false,
   estBackend: 'auto', estRes: 518, hud: false, autoBackground: true,
   breathRate: 1, breathGain: 1, blinkRate: 1, blinkGain: 1, mouthMotion: true, setupOnOpen: true, headYaw: 10, headPitch: 7,
+  volumeDynamics:false,volumeFlex:1,
   eyeTravel: 8, puppetDrag: true, pullReach: 1, releaseSway: 50,
   orient: 'auto', rigOn: true, sway: 1.0, idle: true, gestures: true, bounce: 1.0, hangGain: 1.0, softGain: 1.0, cutOn: true, edgeBlur: 0.4, shadow: 0.7, shadowBlur: 3,
 };
@@ -1781,7 +1811,7 @@ function draw(dt) {
     const spanPx = Math.hypot(qx, qy) * shiftCss * DPR * (dMax - dMin);
     steps = spanPx < 0.3 ? 0 : clamp(Math.ceil(spanPx / 2), 6, 64);
   }
-  const natural = !PUPPET_TOOLS_ENABLED || (naturalView() && !layerDemo);
+  const natural = !CHARACTER_TOOLS_ENABLED || naturalView() || (!rigEdit && !S.rigOn);
   const warpOn = !!(rigW && warpTex && phys.active && (arrowPreviewing || (!rigEdit && S.rigOn && !natural)));
   const lay = layersOn();
   const skew = gazeSkew(view.zoom);
@@ -1831,7 +1861,7 @@ function draw(dt) {
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, mouth ? photo.mouthTex : flatDepth); gl.uniform1i(u.uLipCurve, 6);
   gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, yaw || pitch ? head.headTex : flatDepth); gl.uniform1i(u.uHeadDepth, 7);
   const layered=layeredPersonOn();
-  const pieces=warpOn && (pull || rigW.pieces?.pins.length || layered) && lay && rigW.pieces?.valid && rigW.pieces;
+  const pieces=SEGMENTED_PUPPET_ENABLED && warpOn && (pull || rigW.pieces?.pins.length || layered) && lay && rigW.pieces?.valid && rigW.pieces;
   const guide=partsGuide && layered && pieces?.surface;
   gl.uniform1i(u.uPartGuide,guide?1:0);
   gl.activeTexture(gl.TEXTURE11);gl.bindTexture(gl.TEXTURE_2D,guide?pieces.surface.atlas:flatDepth);gl.uniform1i(u.uPartGuideTex,11);
@@ -1982,7 +2012,7 @@ function frame(now) {
   if (rigEdit) { look.x = 0; look.y = 0; }   // 骨格の編集中は傾きを止める
   followEyes(dt);
   autoCenter(dt); stepAnim(now);
-  if (PUPPET_TOOLS_ENABLED && (layerDemo || !naturalView()) && (!tiltPreview || tiltPreview.playing)) { stepRig(dt); stepPhotoBlink(dt); }
+  if (CHARACTER_TOOLS_ENABLED && (layerDemo || !naturalView()) && (!tiltPreview || tiltPreview.playing)) { stepRig(dt); if(S.rigOn)stepPhotoBlink(dt); }
   if (img) { draw(dt); cleared = false; if (rigEdit) drawOverlay(); }
   else if (!cleared) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0.04, 0.04, 0.047, 1); gl.clear(gl.COLOR_BUFFER_BIT); cleared = true; }
   if (now - fpsT > 1000) { fps = draws * 1000 / (now - fpsT); draws = 0; fpsT = now; }
@@ -2026,7 +2056,7 @@ function readViewPixel(x,y,probeMode) {
   return v;
 }
 function pickPerson(x,y) {
-  if (!PUPPET_TOOLS_ENABLED || naturalView() || focalPicking || !S.puppetDrag || !S.rigOn || !layersOn() || !rig?.parts || !rigW?.idx || mode!==0) return null;
+  if (!SEGMENTED_PUPPET_ENABLED || naturalView() || focalPicking || !S.puppetDrag || !S.rigOn || !layersOn() || !rig?.parts || !rigW?.idx || mode!==0) return null;
   const v = readViewPixel(x,y,2);
   if (!v[0] && !v[1] && !v[2]) return null;
   return [(16*v[0]+(v[2]>>4)-1)/4094,(16*v[1]+(v[2]&15)-1)/4094];
@@ -2412,8 +2442,8 @@ const limbSide=upper=>({2:'A',4:'B',6:'legA',8:'legB'})[upper];
 const pairReady=upper=>boneOn(rig,upper) && boneOn(rig,upper+1);
 const armReady=()=>!!(boneOn(rig,0) && layersOn() && (pairReady(2) || pairReady(4)));
 const legReady=()=>layersOn() && (pairReady(6) || pairReady(8));
-const armMeshReady=()=>PUPPET_TOOLS_ENABLED && armReady() && (rig?.armMesh?.on || layeredPersonOn());
-const legMeshReady=()=>PUPPET_TOOLS_ENABLED && legReady() && (rig?.armMesh?.legs || layeredPersonOn());
+const armMeshReady=()=>SEGMENTED_PUPPET_ENABLED && armReady() && (rig?.armMesh?.on || layeredPersonOn());
+const legMeshReady=()=>SEGMENTED_PUPPET_ENABLED && legReady() && (rig?.armMesh?.legs || layeredPersonOn());
 const limbMeshOn=()=>armMeshReady()||legMeshReady();
 const armConfig=side=>{
   const a=rig?.armMesh?.[side];
@@ -2426,8 +2456,8 @@ const SURFACE_COUNT=surfaceNames.length;
 const surfaceBone=p=>p===10?3:p===11?5:p;
 const layerProfile=(v)=>({on:v?.on===true,z:Array.from({length:SURFACE_COUNT},(_,i)=>Number.isFinite(v?.z?.[i])?clamp(v.z[i],-100,100):0)});
 let layerDemo=null,partsGuide=false,selectedSurface=10;
-const layeredReady=()=>!!(rig && boneOn(rig,0) && layersOn());
-const layeredPersonOn=()=>PUPPET_TOOLS_ENABLED && layeredReady() && !!(layerDemo || rig.layered?.on);
+const layeredReady=()=>SEGMENTED_PUPPET_ENABLED && !!(rig && boneOn(rig,0) && layersOn());
+const layeredPersonOn=()=>SEGMENTED_PUPPET_ENABLED && layeredReady() && !!(layerDemo || rig.layered?.on);
 function surfaceBias(p){
   const user=clamp(Number(rig?.layered?.z?.[p])||0,-100,100)*.0046;
   // 手首から先だけ少し丸く、前腕・手が等深度でちらつくのを防ぐ。
@@ -2560,7 +2590,7 @@ function endLayerDemo(){
   phys.active=false;dirty=true;syncLayerControls();
 }
 function startLayerDemo(){
-  if(!PUPPET_TOOLS_ENABLED)return;
+  if(!SEGMENTED_PUPPET_ENABLED)return;
   if(layerDemo){endLayerDemo();return;}
   if(imgKey!=='sample-char'||!layeredReady()||!rigW?.idx||!pairReady(2)||rigEdit||!S.rigOn){
     toast('人物サンプルの切り抜きと骨格を有効にしてから試写してください。',5000);return;
@@ -2764,13 +2794,13 @@ async function loadMotion(key, defRig = null, defMask = null, defCut = null) {
   arrowSelected=0;
   imgKey = key; mask = null; maskUndo = []; dropCut();
   const r = loadRig(key), selected = r === undefined ? defRig : r;
-  if(PUPPET_TOOLS_ENABLED && key==='sample-char' && sampleHead.head){
+  if(CHARACTER_TOOLS_ENABLED && key==='sample-char' && sampleHead.head){
     try {const m=JSON.parse(localStorage.getItem('nozoki.sampleHead') || 'null');if(m)installHeadMap(sampleHead,m);}catch{}
   }
   if (key === 'sample-char' && selected) selected.eyes = [826/1800, 600/2400, 974/1800, 600/2400];
   setRig(selected);
-  if(PUPPET_TOOLS_ENABLED)loadPhotoEyes(key);
-  let m = PUPPET_TOOLS_ENABLED ? await loadCanvasMask(MKEY, key, 512) : null, c = await loadCanvasMask(CKEY, key, 1024);
+  if(CHARACTER_TOOLS_ENABLED)loadPhotoEyes(key);
+  let m = CHARACTER_TOOLS_ENABLED ? await loadCanvasMask(MKEY, key, 512) : null, c = await loadCanvasMask(CKEY, key, 1024);
   if (imgKey !== key || img?.src!==motionSrc) return;
   if (m === undefined) m = defMask ? defMask() : null;
   if (c === undefined) c = defCut ? defCut() : null;
@@ -3231,7 +3261,7 @@ function buildWeights() {
   if (rigW?.pieces) { const r=rigW.pieces; if(r.surface){gl.deleteTexture(r.surface.atlas);gl.deleteBuffer(r.surface.buffer);gl.deleteBuffer(r.surface.joints);} gl.deleteFramebuffer(r.fb); if(r.depthBuffer)gl.deleteRenderbuffer(r.depthBuffer);if(r.torsoPatch)gl.deleteTexture(r.torsoPatch);gl.deleteTexture(r.visible); gl.deleteVertexArray(r.vao); gl.deleteBuffer(r.vertices); gl.deleteBuffer(r.indices); }
   rigW = null;
   if(!clothesBusy)$('#clothesStatus').textContent='';
-  if (!PUPPET_TOOLS_ENABLED || !img || (!rig && !mask && !cut)) return;
+  if (!CHARACTER_TOOLS_ENABLED || !img || (!rig && !mask && !cut)) return;
   const asp = img.srcW / img.srcH;
   const GW = asp >= 1 ? 128 : Math.max(16, Math.round(128 * asp)), GH = asp >= 1 ? Math.max(16, Math.round(128 / asp)) : 128;
   const N = GW * GH, K = 4;
@@ -3998,7 +4028,7 @@ function updateWarp() {
   if (anyB) invert(bx, by, 2); else for (let c = 0; c < W.N; c++) out[c * 4 + 2] = out[c * 4 + 3] = 0;
   gl.bindTexture(gl.TEXTURE_2D, warpTex);
   gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GW, GH, gl.RGBA, gl.FLOAT, out);
-  if(lay && (pull || W.hasPins || layeredPersonOn())){
+  if(SEGMENTED_PUPPET_ENABLED && lay && (pull || W.hasPins || layeredPersonOn())){
     W.pieces ??= makeBonePieces(W);
     drawBonePieces(W);
   }
@@ -4281,11 +4311,17 @@ function loadPhotoEyes(key) {
   if (photoEyeScene?.mouthTex) gl.deleteTexture(photoEyeScene.mouthTex);
   if (photoEyeScene?.headTex) gl.deleteTexture(photoEyeScene.headTex);
   photoEyeScene = null; editEye = editEyePoint = 0; placingEyePoint = false;
-  if (!key || key === 'sample-char' || key === 'sample-landscape') { if (editMode === 'eyes' || editMode === 'mouth') editMode = 'bone'; return; }
+  if (!key || key === 'sample-landscape') { if (editMode === 'eyes' || editMode === 'mouth') editMode = 'bone'; return; }
   const scene = photoEyeScene = { key, src:img.src, w:img.srcW, h:img.srcH, aspect:img.srcW/img.srcH,
     maps:[null,null], handles:[eyeHandles(null),eyeHandles(null)], texture:null, basis:[EMPTY_EYE,EMPTY_EYE],
     blinkWait:1.5, blinkTime:-1, blink:0, mouthOpen:0, mouthTime:0, mouthAt:3.4, mouthMap:null, mouthHandles:eyeHandles(null), mouthTex:null,
     head:null, headTex:null, version:0, detecting:false, status:'' };
+  if(key==='sample-char'){
+    const uv=(x,y)=>[x/1800,y/2400];
+    scene.mouthHandles=[uv(882,686),uv(900,688),uv(918,686),uv(900,699)];
+    scene.mouthMap=mapFromHandles(scene.mouthHandles);
+    rebuildMouth(scene);
+  }
   try {
     const saved = JSON.parse(localStorage.getItem(EYE_KEY+key) || 'null');
     if (saved) {
@@ -4304,7 +4340,7 @@ function loadPhotoEyes(key) {
       if (scene.headTex && scene.mouthHandles.some(Boolean) && scene.handles.some(points => points.some(Boolean))) return;
     }
   } catch {}
-  detectPhotoEyes(scene,'missing');
+  // 推論は編集時に明示的に選んだ場合だけ。静止画の開き直しで自動実行しない。
 }
 function savePhotoEyes(scene) {
   try { localStorage.setItem(EYE_KEY+scene.key,JSON.stringify({ maps:scene.maps, handles:scene.handles,
@@ -5579,7 +5615,7 @@ function updateRigBar() {
   document.querySelectorAll('#rigParts [data-part]').forEach((b) => b.classList.toggle('on', !!rig?.parts[b.dataset.part]));
   $('#rigParts').hidden = !rig; $('#btnRigClear').hidden = !rig;
   const pinsButton=$('#btnPins');
-  pinsButton.hidden=!rig || !cut; pinsButton.classList.toggle('on',pinEditing);
+  pinsButton.hidden=!SEGMENTED_PUPPET_ENABLED || !rig || !cut; pinsButton.classList.toggle('on',pinEditing);
   pinsButton.setAttribute('aria-pressed',String(pinEditing));
   const pinCount=pinsFor(rig).length;
   pinsButton.textContent='ピン留め（'+pinCount+'）';
@@ -5634,15 +5670,15 @@ function editFit() {
   return { z, ax: 0.5, ay: 0.5 - ((top + bottom) / 2 - SH / 2) / (s * img.h) };
 }
 function fitEdit() { if (!rigEdit || !img) return; const f = editFit(); animateTo(f.z, f.ax, f.ay); }
-function openRigEdit() {
+function openRigEdit(tool='bone') {
   if (!img || motionReady!==img.src) return;
   endLayerDemo();
   stopTiltPreview();
   pinEditing=false; pinSelected=-1; arrowPreviewing=false; pull=null; arrowPending=null;
   editPrev = { zoom: view.zoom, ax: view.ax, ay: view.ay };
-  if(!PUPPET_TOOLS_ENABLED)editMode='cut';
+  editMode=CHARACTER_TOOLS_ENABLED?tool:'cut';
   rigEdit = true; document.body.classList.add('rig-edit'); $('#rigbar').hidden = false;
-  closePanel(); updateRigBar(); updateUI(); dirty = true;
+  closePanel(); updateRigBar(); updateUI();renderSetup(); dirty = true;
   requestAnimationFrame(fitEdit);
 }
 function endRigEdit(apply = true) {
@@ -5657,18 +5693,16 @@ function endRigEdit(apply = true) {
   ovx.setTransform(1, 0, 0, 1, 0, 0); ovx.clearRect(0, 0, ov.width, ov.height);
   const p = editPrev || { zoom: 1, ax: 0.5, ay: 0.5 }; editPrev = null;
   if (apply) {
-    if(PUPPET_TOOLS_ENABLED){saveRig();saveMask();}
+    if(CHARACTER_TOOLS_ENABLED&&editMode!=='cut'){saveRig();saveMask();}
     if(cutChanged)saveCut();
     workDB(store=>{const id='work:'+imgKey,req=store.get(id);req.onsuccess=()=>{if(req.result)store.put({...req.result,time:Date.now()},id);};},true).catch(()=>{});
     if (cutChanged) { buildLayers(); cutChanged=false; restoreBackgroundPlate(imgKey,img.src); }
-    if (PUPPET_TOOLS_ENABLED && !S.rigOn && (rig || mask)) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
+    if (CHARACTER_TOOLS_ENABLED && !S.rigOn && (rig || mask)) { S.rigOn = true; saveSettings(); document.querySelector('[data-k="rigOn"]')._load(); }
     resetPhys(); buildWeights();
     const [ax, ay] = clampCenter(p.ax, p.ay, p.zoom); animateTo(p.zoom, ax, ay);
   } else { anim = null; view.zoom = p.zoom; [view.ax, view.ay] = clampCenter(p.ax, p.ay, p.zoom); }
-  if (setup.editing) {
-    if (apply && setup.active && setup.step===1 && cut && depth) setup.step=2;
-    setup.editing = false; renderSetup();
-  }
+  if (setup.editing && apply && setup.active && setup.step===1 && cut && depth)setup.step=2;
+  setup.editing=false;renderSetup();
   updateUI(); dirty = true;
 }
 
@@ -5677,7 +5711,7 @@ function endRigEdit(apply = true) {
 // ======================================================================
 let uiTimer = 0;
 const setup = { src:null, key:'', step:0, active:false, editing:false, checking:false };
-const setupTitles = ['深度を用意','被写体の輪郭','立体ビュー'];
+const setupTitles = ['深度を用意','被写体の輪郭','骨格・表情（任意）','立体ビュー'];
 let setupDB;
 function depthStore() {
   setupDB ||= new Promise((resolve,reject) => {
@@ -6029,21 +6063,22 @@ function setupDepthReady() {
 }
 function renderSetup() {
   const show = setup.active && setup.src === img?.src;
-  $('#setupGuide').hidden = !show;
-  document.body.classList.toggle('setup-open',show);
+  $('#setupGuide').hidden = !show || rigEdit;
+  document.body.classList.toggle('setup-open',show&&!rigEdit);
   if(!show)return;
-  const n=setup.step,key=['depth','cut','volume'][n];
+  const n=setup.step,key=['depth','cut','character','volume'][n];
   const restored=motionReady===img.src;
-  const ready={depth:!!depth,cut:!!cut,volume:!!depth&&!!cut&&restored};
-  const labels={depth:'深度',cut:'輪郭',volume:'立体ビュー'};
+  const ready={depth:!!depth,cut:!!cut,character:!!rig,volume:!!depth&&!!cut&&restored};
+  const labels={depth:'深度',cut:'輪郭',character:'骨格・表情（任意）',volume:'立体ビュー'};
   for(const item of document.querySelectorAll('#setupReadiness [data-ready]')){
     const k=item.dataset.ready;item.textContent=labels[k]+(ready[k]?' ✓':'');
     if(k===key)item.setAttribute('aria-current','step');else item.removeAttribute('aria-current');
   }
-  $('#setupTitle').textContent=(n+1)+' / 3　'+setupTitles[n];
+  $('#setupTitle').textContent=(n+1)+' / 4　'+setupTitles[n];
   $('#setupStatus').textContent=[
     setup.checking?'端末に保存した深度を確認中。':depth?'深度マップを読込済み。':'端末でAI深度を作るか、手持ちの深度マップを選びます。AIの初回だけモデル取得が必要です。',
     !restored?'保存済みの輪郭を確認中。':cut?'輪郭は準備済み。背景が残っていれば修正できます。':'立体にする範囲を指定します。輪郭編集で深度や人物AIを使い、足す・削るで修正できます。',
+    rig?'骨格を設定済み。鑑賞の揺れや、目・口を調整できます。立体ビューには必須ではありません。':'任意の工程です。鑑賞で人物を自然に動かしたいときに骨格・目・口を設定します。',
     ready.volume?'正面から左右90°まで確認できます。奥行きは推定で、背面は作りません。':'深度と輪郭を用意してください。'
   ][n];
   $('#setupDepth').hidden=n!==0;
@@ -6052,8 +6087,9 @@ function renderSetup() {
   $('#btnSetupEdit').hidden=n!==1;
   $('#btnSetupEdit').disabled=!restored;
   $('#btnSetupEdit').textContent=cut?'輪郭を修正':'輪郭を作る';
+  $('#setupRig').hidden=n!==2;
   $('#btnSetupNext').disabled=n===0?!depth:!ready.volume;
-  $('#btnSetupNext').textContent=n===2?'立体で見る':'次へ';
+  $('#btnSetupNext').textContent=n===3?'立体で見る':n===2?(rig?'次へ':'省略して次へ'):'次へ';
   syncFocalControls();
 }
 function showUI() {
@@ -6116,17 +6152,17 @@ $('#btnSetupRead').addEventListener('click',() => $('#fileDepth').click());
 $('#btnSetupEstimate').addEventListener('click',estimateDepth);
 $('#btnSetupPrev').addEventListener('click',()=>{setup.step=Math.max(0,setup.step-1);renderSetup();});
 $('#btnSetupNext').addEventListener('click',()=>{
-  if(setup.step===2){
+  if(setup.step===3){
     if(!hasOwnVolumeInputs())return;
     try{localStorage.setItem('nozoki.setup.'+setup.key,'done');}catch{}
     openVolume();return;
   }
-  if(setup.step===0&&!depth || setup.step===1&&!hasOwnVolumeInputs())return;
+  if(setup.step===0&&!depth || (setup.step===1||setup.step===2)&&!hasOwnVolumeInputs())return;
   setup.step++;renderSetup();
 });
 $('#btnSetupEdit').addEventListener('click',()=>{
   if(!img||motionReady!==img.src||setup.step!==1)return;
-  setup.editing=true;openRigEdit();
+  setup.editing=true;openRigEdit('cut');
   if(!cut && depth)applyAutoCut(null,false);
 });
 $('#setupAutoFocal').addEventListener('change',e => {
@@ -6144,7 +6180,7 @@ $('#btnBegin').addEventListener('click', () => {
 });
 $('#btnSample').addEventListener('click', loadSample);
 $('#btnSampleChar').addEventListener('click', loadCharSample);
-$('#btnRig').addEventListener('click', () => (rigEdit ? endRigEdit(true) : openRigEdit()));
+$('#btnRig').addEventListener('click',()=>{if(rigEdit)endRigEdit(true);else{setup.editing=setup.active;openRigEdit('bone');}});
 function toggleViewTray(force) {
   const tray=$('#viewTray'),open=force??tray.hidden;
   tray.hidden=!open;
@@ -6175,7 +6211,7 @@ $('#viewClean').addEventListener('click',()=>{
 });
 $('#btnRigDone').addEventListener('click', () => {
   endRigEdit(true);
-  toast(cut?'輪郭を確認しました。':'輪郭は未設定です。');
+  toast(editMode==='cut'?(cut?'輪郭を確認しました。':'輪郭は未設定です。'):'人物の設定を反映しました。');
 });
 $('#btnSeedFace').addEventListener('click',seedFaceFromHead);
 $('#btnEyeAuto').addEventListener('click', () => detectPhotoEyes(photoEyeScene,editMode === 'mouth' ? 'mouth' : 'eyes'));
@@ -6340,8 +6376,8 @@ $('#bar').addEventListener('pointerdown', showUI);
 
 // 作品棚。元画像とサムネイルは既存の端末内データベースにだけ保存する。
 const workLocal=[RKEY,MKEY,CKEY,EYE_KEY,'nozoki.setup.','nozoki.bg.source.','nozoki.bg.use.','nozoki.bg.paused.'];
-const workSlots=['','background:','background-ai:','clothes-ai:','original:','work:'];
-const workLabels=['深度','読み込んだ背景','AI背景','服のAI補完','元画像の端末内コピー','サムネイル'];
+const workSlots=['','background:','background-ai:','clothes-ai:','original:','work:','softness:'];
+const workLabels=['深度','読み込んだ背景','AI背景','服のAI補完','元画像の端末内コピー','サムネイル','3Dの軟らかさ'];
 const workPattern=/^(?:\d+x\d+:[a-f0-9]+(?:-[a-f0-9]{64})?|sample-(?:char|landscape))$/;
 const shelf={items:[],urls:[],selected:new Set(),selecting:false,archived:false,review:null,link:null,serial:0};
 async function workDB(action,write=false){
@@ -6424,7 +6460,7 @@ async function showShelf(){
   const keys=await workDB(store=>store.getAllKeys()), ids=new Set();
   if(shelf.archived){for(const k of keys)if(String(k).startsWith('reserve:'))ids.add(k);}
   else{
-    for(const k of keys){const id=String(k).replace(/^(?:work|original|background-ai|background|clothes-ai):/,'');if(workPattern.test(id))ids.add(id);}
+    for(const k of keys){const id=String(k).replace(/^(?:work|original|background-ai|background|clothes-ai|softness):/,'');if(workPattern.test(id))ids.add(id);}
     for(const k of Object.keys(localStorage)){
       const p=workLocal.find(p=>k.startsWith(p));if(p && workPattern.test(k.slice(p.length)))ids.add(k.slice(p.length));
       if(k==='nozoki.sampleHead')ids.add('sample-char');
@@ -6452,6 +6488,7 @@ async function showShelf(){
       if(cutSaved && cutSaved!=='none')tags.push('切り抜き');
       if(keys.includes('background-ai:'+item.key))tags.push('AI背景');
       if(keys.includes('clothes-ai:'+item.key))tags.push('服のAI補完');
+      if(keys.includes('softness:'+item.key))tags.push('3Dの塗り分け');
       if(tags.length){const note=document.createElement('small');note.style.display='block';note.textContent=tags.join(' · ');card.append(note);}
     }
     if(!shelf.selecting)card.append(shelf.archived?shelfButton('戻す',()=>restoreReserve(item)):shelfButton('編集',()=>playWork(item,true)));
@@ -6729,16 +6766,33 @@ function makeVolumeMaterialAtlas(image,width,height,mask){
  if(!rgb)return null;im.data.set(rgb);ctx.putImageData(im,0,0);return c;
 }
 
+// Exact critically damped rebound, for a held target over dt.
+function volumeSpringStep(x,v,target,dt,hz=2.1){
+ const w=Math.PI*2*hz,t=Math.max(0,Math.min(.05,dt)),a=x-target,b=v+w*a,e=Math.exp(-w*t);
+ return [target+(a+b*t)*e,(v-w*b*t)*e];
+}
+function volumeFlexWeights(positions,center,radius,paint){
+ const n=positions.length/3,a=new Float32Array(n);
+ const clamp=(x,l,h)=>Math.max(l,Math.min(h,x));
+ for(let i=0;i<n;i++){
+  const z=clamp((positions[i*3+2]-center[2])/radius,-1,1);
+  const height=clamp((positions[i*3+1]-center[1])/radius+.63,0,1);
+  // Brush zero fixes the vertex exactly; geometric defaults softly anchor low vertices.
+  a[i]=paint?clamp(Number.isFinite(paint[i])?paint[i]:0,0,1):height*height*(3-2*height)*(.38+.18*z);
+ }
+ return a;
+}
+
 function createVolumeRenderer(canvas,{onChange,onError}={}){
  const volumeVS=`#version 300 es
  precision highp float;
  layout(location=0) in vec3 aXYZ; layout(location=1) in vec2 aUV;
- layout(location=2) in float aConfidence; layout(location=3) in vec3 aNormal;
- uniform vec3 uCenter; uniform vec2 uScale,uTurn; uniform float uDepthScale;
+ layout(location=2) in float aConfidence; layout(location=3) in vec3 aNormal; layout(location=4) in float aFlex;
+ uniform vec3 uCenter,uFlexMotion,uFlexQuick; uniform vec2 uScale,uTurn; uniform float uDepthScale;
  out vec2 vUV; out float vConfidence; out vec3 vNormal;
  vec3 rotateVolume(vec3 p){return vec3(uTurn.x*p.x-uTurn.y*p.z,p.y,uTurn.y*p.x+uTurn.x*p.z);}
  void main(){
-  vec3 q=rotateVolume(aXYZ-uCenter);
+  vec3 q=rotateVolume(aXYZ-uCenter+mix(uFlexQuick,uFlexMotion,aFlex)*aFlex);
   vNormal=rotateVolume(aNormal);vUV=aUV;vConfidence=aConfidence;
   gl_Position=vec4(q.xy*uScale,-q.z*uDepthScale,1.);
  }`;
@@ -6774,12 +6828,31 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
  const p=g.createProgram(),vs=compile(g.VERTEX_SHADER,volumeVS),fs=compile(g.FRAGMENT_SHADER,volumeFS);
  g.attachShader(p,vs);g.attachShader(p,fs);g.linkProgram(p);g.deleteShader(vs);g.deleteShader(fs);
  if(!g.getProgramParameter(p,g.LINK_STATUS)){const why=g.getProgramInfoLog(p);g.deleteProgram(p);throw Error(why||'立体ビューの初期化に失敗しました。');}
- const u=Object.fromEntries(['Center','Scale','Turn','DepthScale','Image','Photo','Material','MaterialOn'].map(k=>[k,g.getUniformLocation(p,'u'+k)]));
- const vao=g.createVertexArray(),b=Array.from({length:5},()=>g.createBuffer()),tex=g.createTexture(),materialTex=g.createTexture();
+ const u=Object.fromEntries(['Center','Scale','Turn','DepthScale','Image','Photo','FlexMotion','FlexQuick','Material','MaterialOn'].map(k=>[k,g.getUniformLocation(p,'u'+k)]));
+ const vao=g.createVertexArray(),b=Array.from({length:6},()=>g.createBuffer()),tex=g.createTexture(),materialTex=g.createTexture();
  let materialOn=false;
  let elementType=g.UNSIGNED_SHORT;
  let dead=false,lost=false,angle=0,mode='photo',raf=0,drag=null,count=0,textured=false,center=[0,0,0],radius=1;
- function render(){
+ let dyn={enabled:false,global:0,softness:null},positionsForDynamics=null,previousFrame=null,phase=0,kick=0;
+ const spring=[0,0,0],vel=[0,0,0],quick=[0,0,0],quickVel=[0,0,0];
+ const resetFlex=()=>{spring.fill(0);vel.fill(0);quick.fill(0);quickVel.fill(0);kick=0;previousFrame=null;};
+ function uploadFlex(){
+  if(!positionsForDynamics||dead||lost)return;
+  const validPaint=dyn.softness?.length===positionsForDynamics.length/3?dyn.softness:null;
+  const flex=volumeFlexWeights(positionsForDynamics,center,radius,validPaint);
+  g.bindVertexArray(vao);g.bindBuffer(g.ARRAY_BUFFER,b[5]);g.bufferData(g.ARRAY_BUFFER,flex,g.DYNAMIC_DRAW);
+  g.enableVertexAttribArray(4);g.vertexAttribPointer(4,1,g.FLOAT,false,0,0);
+  g.bindVertexArray(null);
+ }
+ function setDynamics({enabled=false,global=0,softness=null}={}){
+  const strength=Number.isFinite(global)?Math.max(0,Math.min(1,global)):0;
+  const old=dyn.softness;
+  dyn={enabled:!!enabled,global:strength,softness:softness instanceof Float32Array?softness:null};
+  if(old||dyn.softness)uploadFlex();
+  if(!dyn.enabled||!strength)resetFlex();
+  resize();
+ }
+ function render(now){
   raf=0;if(dead||lost)return;
   const r=canvas.getBoundingClientRect(),w=r.width,h=r.height;
   if(w<1||h<1)return;
@@ -6790,8 +6863,23 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   g.disable(g.CULL_FACE);g.disable(g.BLEND);
   g.clearColor(.055,.073,.10,1);g.clearDepth(1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
   if(!count)return;
-  const rad=angle*Math.PI/180,k=.88/radius;
+  const rad=angle*Math.PI/180,k=.85/radius;
+  const live=dyn.enabled&&dyn.global>0&&!document.hidden;
+  if(live){
+   const dt=previousFrame===null?0:Math.min(.035,Math.max(0,(now-previousFrame)/1000));previousFrame=now;
+   phase=(phase+dt)%(Math.PI*200);
+   kick*=Math.exp(-dt*7);
+   const target=[Math.sin(phase*2.2)*.25+kick,Math.sin(phase*1.5+.3)*.29,Math.sin(phase*1.5+.95)*.52+kick*.22];
+   const limit=radius*.031;
+   for(let j=0;j<3;j++){
+    [quick[j],quickVel[j]]=volumeSpringStep(quick[j],quickVel[j],target[j]*limit*.7,dt,4.8+j*.31);
+    [spring[j],vel[j]]=volumeSpringStep(spring[j],vel[j],target[j]*limit,dt,2.0+j*.23);
+    if(Math.abs(spring[j])>limit){spring[j]=Math.sign(spring[j])*limit;vel[j]=0;}
+   }
+  }else resetFlex();
   g.useProgram(p);g.bindVertexArray(vao);
+  g.uniform3fv(u.FlexMotion,spring.map(v=>v*dyn.global));
+  g.uniform3fv(u.FlexQuick,quick.map(v=>v*dyn.global));
   g.uniform3fv(u.Center,center);g.uniform2f(u.Turn,Math.cos(rad),Math.sin(rad));
   g.uniform2f(u.Scale,k*Math.min(1,h/w),k*Math.min(1,w/h));g.uniform1f(u.DepthScale,k);
   g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,tex);
@@ -6799,12 +6887,13 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,materialTex);
   g.uniform1i(u.Material,1);g.uniform1i(u.MaterialOn,materialOn?1:0);g.activeTexture(g.TEXTURE0);
   g.drawElements(g.TRIANGLES,count,elementType,0);g.bindVertexArray(null);
+  if(live)resize();
  }
- function resize(){if(!raf&&!dead&&!lost)raf=requestAnimationFrame(render);}
+ function resize(){if(!raf&&!dead&&!lost&&!document.hidden)raf=requestAnimationFrame(render);}
  function setAngle(deg){
   if(!Number.isFinite(deg))return;
   const next=Math.max(-90,Math.min(90,deg));
-  if(next!==angle){angle=next;resize();onChange?.(angle);}
+  if(next!==angle){if(dyn.enabled)kick=Math.max(-.59,Math.min(.59,kick+(next-angle)*.035));angle=next;resize();onChange?.(angle);}
  }
  function setMode(next){if(next==='shape'||next==='photo'){mode=next;resize();}}
  function normals(v,i){
@@ -6823,7 +6912,7 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
  }
  function setMesh(mesh,image,material){
   if(dead||lost)return;
-  if(!mesh){count=0;resize();return;}
+  if(!mesh){count=0;positionsForDynamics=null;resetFlex();resize();return;}
   const {positions,indices,uvs,confidence}=mesh,size=positions?.length/3;
   if(!(positions instanceof Float32Array)||!(indices instanceof Uint16Array||indices instanceof Uint32Array)||!(uvs instanceof Float32Array)||!(confidence instanceof Float32Array)||!Number.isInteger(size)||size<3||size>180000||uvs.length!==size*2||confidence.length!==size||indices.length<3||indices.length%3||indices.some(i=>i>=size))throw Error('立体メッシュの形式が正しくありません。');
   const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
@@ -6861,7 +6950,7 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
   g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array([0,0,0,0]));
   materialOn=false;
   if(material)try{g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,material);materialOn=g.getError()===g.NO_ERROR;}catch{}
-  count=indices.length;resize();
+  positionsForDynamics=positions;resetFlex();uploadFlex();count=indices.length;resize();
  }
  function down(e){if(drag||(e.pointerType==='mouse'&&e.button!==0))return;e.preventDefault();canvas.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX,angle};}
  function move(e){if(drag?.id!==e.pointerId)return;e.preventDefault();setAngle(drag.angle-(e.clientX-drag.x)*180/Math.max(canvas.clientWidth,150));}
@@ -6875,16 +6964,18 @@ function createVolumeRenderer(canvas,{onChange,onError}={}){
  const hooks=[['pointerdown',down],['pointermove',move],['pointerup',up],['pointercancel',up],['lostpointercapture',up],['keydown',key],['webglcontextlost',contextLost]];
  for(const [k,f] of hooks)canvas.addEventListener(k,f);
  const observer=new ResizeObserver(resize);observer.observe(canvas);
+ const visibility=()=>{previousFrame=null;if(document.hidden){if(raf)cancelAnimationFrame(raf);raf=0;}else resize();};
+ document.addEventListener('visibilitychange',visibility);
  const touch=canvas.style.touchAction;canvas.style.touchAction='none';
  function destroy(){
   if(dead)return;
-  dead=true;if(raf)cancelAnimationFrame(raf);observer.disconnect();
+  dead=true;if(raf)cancelAnimationFrame(raf);observer.disconnect();document.removeEventListener('visibilitychange',visibility);
   for(const [k,f] of hooks)canvas.removeEventListener(k,f);
   canvas.style.touchAction=touch;
   g.deleteTexture(tex);g.deleteTexture(materialTex);g.deleteVertexArray(vao);b.forEach(t=>g.deleteBuffer(t));g.deleteProgram(p);
  }
  resize();
- return {setMesh,setAngle,setMode,getAngle:()=>angle,resize,destroy};
+ return {setMesh,setAngle,setMode,setDynamics,getAngle:()=>angle,resize,destroy};
 }
 
 
@@ -6935,6 +7026,8 @@ function showVolumeAngle(angle){
   }
 }
 function closeVolume(){
+  if(flexStroke&&volumeData){volumeData.flex=flexUndo.pop()||volumeData.flex;flexStroke=null;}
+  $('#volumeBrushLayer').hidden=true;$('#volumeBrushTools').hidden=true;flexUndo=[];volumeMesh=null;
   finishVolumeAi();
   if(volumeRAF)cancelAnimationFrame(volumeRAF);volumeRAF=0;
   if(volumeRenderer){volumeRenderer.destroy();volumeRenderer=null;}
@@ -6952,7 +7045,8 @@ function rebuildVolume(){
     const mesh=buildVolumeMesh({...volumeData,depth:volumeData.aiOn?volumeData.aiDepth:volumeData.depth,thickness:+$('#volumeThickness').value});
     const {width,height,mask}=volumeData;
     volumeData.materialAtlas ||= makeVolumeMaterialAtlas(volumePhotoCanvas,width,height,mask);
-    volumeRenderer.setMesh(mesh,volumePhotoCanvas,volumeData.materialAtlas);
+    volumeRenderer.setMesh(mesh,volumePhotoCanvas,volumeData.aiOn&&volumeData.aiAtlas?volumeData.aiAtlas:volumeData.materialAtlas);
+    volumeMesh=mesh;syncFlexControls();refreshDynamics();
     $('#volumeStatus').textContent='';
   }catch(e){$('#volumeStatus').textContent='立体を作れません。'+(e.message||String(e));}
 }
@@ -6963,6 +7057,9 @@ function openVolume(isSample=false){
   stopTiltPreview();toggleViewTray(false);
   $('#volumeStatus').textContent='輪郭から立体を作成中…';
   $('#volumeThickness').value=1;
+  $('#volumeDynamics').checked=!!S.volumeDynamics;
+  $('#volumeSoftness').value=Number.isFinite(+S.volumeFlex)?+S.volumeFlex:1;
+  $('#volumeSoftStatus').textContent='';syncFlexControls();
   $('#volumeAiOptions').hidden=isSample;
   $('#volumeAi').disabled=true;$('#volumeAiCompare').hidden=true;$('#volumeAiCancel').hidden=true;
   $('#volumeAiStatus').textContent=isSample?'':'試験版。初回約71 MB取得、対応WebGPUでこの端末内だけで実行します。';
@@ -6982,6 +7079,7 @@ function openVolume(isSample=false){
       volumePhotoCanvas=drawToCanvas(source.photo,Math.max(1,Math.round(source.w*k)),Math.max(1,Math.round(source.h*k)));
       volumeRenderer=createVolumeRenderer($('#volumeCanvas'),{onChange:showVolumeAngle,
         onError:e=>{$('#volumeCanvas').dataset.contextLost='1';$('#volumeStatus').textContent=e.message;}});
+      restoreFlex(volumeData,isSample?'':imgKey);
       rebuildVolume();
       $('#volumeAi').disabled=isSample;
     }catch(e){$('#volumeStatus').textContent='立体ビューを開けません。'+(e.message||String(e));}
@@ -7016,10 +7114,45 @@ function mogeCrop(w,h,mask,W,H){
  const side=1.26*Math.max((maxX-minX+1)*W/w,(maxY-minY+1)*H/h);
  return {x:(minX+maxX+1)*W/(2*w)-side/2,y:(minY+maxY+1)*H/(2*h)-side/2,side,W,H};
 }
+// Refine side colour using only real pixels on a locally coherent MoGe surface.
+// Disagreeing normals or relative-depth steps are kept apart (hair/skin, collar, hands).
+function volumeGeometryColors(rgba,prior,w,h,mask,depth,normals,confidence){
+ const out=new Uint8ClampedArray(prior),r=Math.max(2,Math.min(6,Math.round(Math.max(w,h)*.03)));
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=y*w+x,j=i*3,q=confidence[i];
+  if(mask[i]<.85||q<.15)continue;
+  const nx=normals[j],ny=normals[j+1],nz=normals[j+2];
+  let k=0;const sum=[0,0,0];
+  for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+   const xx=x+dx,yy=y+dy;
+   if(xx<0||xx>=w||yy<0||yy>=h)continue;
+   const t=yy*w+xx,b=t*3,d=dx*dx+dy*dy;
+   if(d>r*r||mask[t]<.85||confidence[t]<.15||rgba[t*4+3]<225)continue;
+   const toward=nx*normals[b]+ny*normals[b+1]+nz*normals[b+2];
+   const z=Math.abs(depth[t]-depth[i]);
+   if(toward<.68||z>.095)continue;
+   const a=(1-.85*d/(r*r))*Math.min(1,(toward-.68)*4)*Math.max(.08,1-z/.095)*confidence[t];
+   k+=a;for(let c=0;c<3;c++)sum[c]+=a*rgba[t*4+c];
+  }
+  if(k<1.2)continue;
+  const mix=Math.min(.64,q*.73);
+  for(let c=0;c<3;c++)out[4*i+c]=prior[4*i+c]*(1-mix)+mix*sum[c]/k;
+ }
+ return out;
+}
+function createGeometryMaterial(data,analysis){
+ const {width:w,height:h,mask,materialAtlas}=data;
+ if(!materialAtlas)return null;
+ const c=drawToCanvas(volumePhotoCanvas,w,h),cx=c.getContext('2d',{willReadFrequently:true});
+ const im=cx.getImageData(0,0,w,h),prior=materialAtlas.getContext('2d').getImageData(0,0,w,h).data;
+ im.data.set(volumeGeometryColors(im.data,prior,w,h,mask,analysis.depth,analysis.surface,analysis.weight));
+ cx.putImageData(im,0,0);return c;
+}
+
 function deriveMogeDepth({width:w,height:h,mask,depth},{points,normal,valid},crop,size=MOGE_SIZE){
  // Relative camera Z only: the model's metric focal/shift post-processing is not needed.
  // Keep the user's silhouette. Reject uncertain model results over most of the foreground.
- const n=w*h,ds=new Float32Array(n).fill(NaN),sx=new Float32Array(n),sy=new Float32Array(n),weight=new Float32Array(n),samples=[];
+ const n=w*h,ds=new Float32Array(n).fill(NaN),sx=new Float32Array(n),sy=new Float32Array(n),weight=new Float32Array(n),surface=new Float32Array(n*3),samples=[];
  let seen=0;
  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
   const i=y*w+x;if(mask[i]<.5)continue;seen++;
@@ -7029,6 +7162,7 @@ function deriveMogeDepth({width:w,height:h,mask,depth},{points,normal,valid},cro
   const p=b*size+a,j=p*3,z=points[j+2],confidence=valid[p],nz=normal[j+2];
   if(!Number.isFinite(z)||z<=0||!(confidence>=.5))continue;
   ds[i]=-z;samples.push(-z);
+    if(Number.isFinite(nz))surface.set([normal[j],normal[j+1],nz],i*3);
   const nx=normal[j],ny=normal[j+1];
   if(Number.isFinite(nx)&&Number.isFinite(ny)&&Math.abs(nz)>.35){
    // The source image axes point right/down, camera Z points away. Derive slope in local normalized Z.
@@ -7064,7 +7198,7 @@ function deriveMogeDepth({width:w,height:h,mask,depth},{points,normal,valid},cro
   }
   field=next;
  }
- return {depth:field,coverage};
+ return {depth:field,coverage,surface,weight};
 }
 const MOGE_RT='https://cdn.jsdelivr.net/npm/@litertjs/core@2.5.3';
 const MOGE_MODEL='https://huggingface.co/litert-community/MoGe-2-LiteRT/resolve/6af93bb77c766c9c63aa364e51506a98cc35ccba/moge_fp16.tflite';
@@ -7150,6 +7284,7 @@ function runVolumeAi(){
    try{
     const result=deriveMogeDepth(data,decodeMogeOutputs(m.buffers,MOGE_SIZE**2),crop);
     data.aiDepth=result.depth;data.aiOn=true;
+    try{data.aiAtlas=createGeometryMaterial(data,result);}catch{data.aiAtlas=null;}
     $('#volumeAiCompare').hidden=false;$('#volumeAiCompare').textContent='元の深度に戻す';
     rebuildVolume();
     finishVolumeAi('MoGe-2の凹凸を表示中。輪郭内の有効点 '+Math.round(result.coverage*100)+'%。');
@@ -7171,6 +7306,159 @@ $('#volumeAiCompare').onclick=e=>{
   $('#volumeAiStatus').textContent=volumeData.aiOn?'MoGe-2の凹凸を表示中。':'元の深度を表示中。';
   rebuildVolume();
 };
+// Per-work field in normalized photo coordinates. Values <0 stiffen, >0 soften;
+// zero uses the geometry/depth prior. IDB is shared with the existing work shelf.
+const FLEX_SIZE=112;
+let flexStroke=null,flexUndo=[],volumeMesh=null,flexResize=null;
+function flexBrushStroke(field,n,ax,ay,bx,by,r,target,strength){
+ const x0=Math.max(0,Math.floor(Math.min(ax,bx)-r)),x1=Math.min(n-1,Math.ceil(Math.max(ax,bx)+r));
+ const y0=Math.max(0,Math.floor(Math.min(ay,by)-r)),y1=Math.min(n-1,Math.ceil(Math.max(ay,by)+r));
+ const dx=bx-ax,dy=by-ay,d2=dx*dx+dy*dy;
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+  const t=d2?Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/d2)):0;
+  const q=1-Math.hypot(x-(ax+dx*t),y-(ay+dy*t))/r;
+  if(q<=0)continue;
+  const i=y*n+x,weight=Math.max(0,Math.min(1,q*q*(3-2*q)*strength));
+  field[i]=Math.round(field[i]+(target-field[i])*weight);
+ }
+}
+function sampleFlex(map,n,u,v){
+ const x=Math.min(n-1,Math.max(0,u*n-.5)),y=Math.min(n-1,Math.max(0,v*n-.5));
+ const a=Math.floor(x),b=Math.floor(y),dx=x-a,dy=y-b,p=b*n+a,bx=Math.min(n-1,a+1)-a,by=(Math.min(n-1,b+1)-b)*n;
+ return (map[p]*(1-dx)*(1-dy)+map[p+bx]*dx*(1-dy)+map[p+by]*(1-dx)*dy+map[p+by+bx]*dx*dy)/127;
+}
+function volumeSoftCoefficients(mesh,paint,bodyRig,w=1,h=1){
+ const k=mesh.positions.length/3,out=new Float32Array(k),top=Math.max(.04,mesh.bounds.extentZ);
+ const joints=bodyRig?.j;
+ function anchor(u,v,p,r){
+  if(!Array.isArray(p))return 0;
+  const d=Math.hypot((u-p[0])*w,(v-p[1])*h)/Math.max(w,h)/r;
+  const a=Math.min(1,Math.max(0,1-d));
+  return a*a*(3-2*a);
+ }
+ for(let i=0;i<k;i++){
+  const u=mesh.uvs[i*2],v=mesh.uvs[i*2+1],z=mesh.positions[i*3+2];
+  const fixed=joints?Math.max(anchor(u,v,joints.head,.11)*.76,anchor(u,v,joints.neck,.07)*.73,
+    anchor(u,v,joints.pelvis,.075)*.58,anchor(u,v,joints.elbA,.045)*.62,anchor(u,v,joints.elbB,.045)*.62,
+    anchor(u,v,joints.kneeA,.055)*.64,anchor(u,v,joints.kneeB,.055)*.64):0;
+  const auto=(.25+.62*Math.sqrt(Math.max(0,Math.min(1,z/top))))*(1-fixed);
+  const a=sampleFlex(paint,FLEX_SIZE,u,v);
+  out[i]=a<0?auto*(1+a):auto+(1-auto)*a;
+ }
+ return out;
+}
+async function restoreFlex(data,key){
+ data.flex=new Int8Array(FLEX_SIZE*FLEX_SIZE);data.flexKey=key;data.flexReady=!key;
+ if(!key)return;
+ try{
+  const blob=await workDB(s=>s.get('softness:'+key));
+  if(blob instanceof Blob && blob.size===data.flex.length){
+   const bytes=new Int8Array(await blob.arrayBuffer());
+   if(volumeDialog.open&&data===volumeData)data.flex=bytes;
+  }
+ }catch{if(data===volumeData)$('#volumeSoftStatus').textContent='塗り分けを読めませんでした。';}
+ finally{
+  if(data===volumeData){data.flexReady=true;syncFlexControls();refreshDynamics();}
+ }
+}
+function saveFlex(data){
+ if(!data?.flexReady||!data.flexKey)return;
+ const id='softness:'+data.flexKey,blob=new Blob([data.flex],{type:'application/octet-stream'});
+ workDB(s=>data.flex.some(v=>v!==0)?s.put(blob,id):s.delete(id),true)
+   .catch(()=>{if(volumeData===data)$('#volumeSoftStatus').textContent='塗り分けを保存できません。端末の容量を確認してください。';warnUnsaved('3Dの軟らかさ');});
+}
+function refreshDynamics(){
+ if(!volumeRenderer||!volumeMesh||!volumeData?.flex)return;
+ const brush=!$('#volumeBrushLayer').hidden;
+ volumeRenderer.setDynamics({enabled:Boolean(S.volumeDynamics)&&!brush,global:Number(S.volumeFlex)/2,
+   softness:volumeSoftCoefficients(volumeMesh,volumeData.flex,volumeData.flexKey===imgKey?rig:null,volumeData.width,volumeData.height)});
+}
+function syncFlexControls(){
+ const available=!!volumeData?.flexReady;
+ const painting=!$('#volumeBrushLayer').hidden;
+ $('#volumeBrush').disabled=!available;
+ $('#volumeDynamics').disabled=!volumeMesh||painting;
+ $('#volumeSoftness').disabled=!volumeMesh||painting;
+ $('#volumeBrushUndo').disabled=!painting||!flexUndo.length;
+ $('#volumeBrushReset').disabled=!painting||!(volumeData?.flex?.some(v=>v!==0));
+ for(const id of ['volumeBrushTone','volumeBrushStrength'])$('#'+id).disabled=!painting;
+ $('#volumeBrush').textContent=painting?'塗り分けを終了':'軟らかさを塗る';
+ $('#volumeBrush').setAttribute('aria-pressed',String(painting));
+}
+function renderFlexPaint(){
+ const d=volumeData;if(!d?.flex)return;
+ const c=$('#volumeBrushCanvas'),host=$('#volumeBrushLayer');if(host.hidden)return;
+ const k=Math.min(768/Math.max(d.width,d.height), host.clientWidth/d.width,host.clientHeight/d.height);
+ if(!(k>0))return;
+ c.style.width=Math.max(1,Math.floor(d.width*k))+'px';c.style.height=Math.max(1,Math.floor(d.height*k))+'px';
+ if(c.width!==d.width||c.height!==d.height){c.width=d.width;c.height=d.height;}
+ const ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);ctx.drawImage(volumePhotoCanvas,0,0,c.width,c.height);
+ const overlay=volumeData.flexOverlay ||= document.createElement('canvas');
+ overlay.width=overlay.height=FLEX_SIZE;
+ const xo=overlay.getContext('2d'),p=xo.createImageData(FLEX_SIZE,FLEX_SIZE);
+ for(let y=0;y<FLEX_SIZE;y++)for(let x=0;x<FLEX_SIZE;x++){
+  const u=(x+.5)/FLEX_SIZE,v=(y+.5)/FLEX_SIZE;
+  if(d.mask[Math.floor(v*d.height)*d.width+Math.floor(u*d.width)]<.45)continue;
+  const o=(y*FLEX_SIZE+x)*4,m=d.flex[o/4];
+  if(m>0)p.data.set([255,96,121,Math.round(m*1.4)],o);
+  if(m<0)p.data.set([75,166,255,Math.round(-m*1.4)],o);
+ }
+ xo.putImageData(p,0,0);ctx.drawImage(overlay,0,0,c.width,c.height);
+}
+function showFlexBrush(open){
+  $('#volumeBrushLayer').hidden=!open;$('#volumeBrushTools').hidden=!open;
+ flexStroke=null;
+ const event=$('#volumeBrush');
+ if(open){$('#volumeSoftStatus').textContent='正面画像を塗ります。赤が柔らかく、青が硬く、濃いほど強く効きます。';renderFlexPaint();}
+ else if(volumeData){$('#volumeSoftStatus').textContent='3Dのみ。離したあとに塗り分けを反映します。';event.disabled=!volumeData.flexReady;}
+ syncFlexControls();refreshDynamics();
+}
+function flexPoint(e){
+ const c=$('#volumeBrushCanvas'),r=c.getBoundingClientRect();
+ return [Math.min(FLEX_SIZE-1,Math.max(0,(e.clientX-r.left)/r.width*FLEX_SIZE)),Math.min(FLEX_SIZE-1,Math.max(0,(e.clientY-r.top)/r.height*FLEX_SIZE))];
+}
+function flexApply(a,b){
+ const tone=$('#volumeBrushTone').value,strength=Number($('#volumeBrushStrength').value)||0;
+ flexBrushStroke(volumeData.flex,FLEX_SIZE,...a,...b,FLEX_SIZE*.052,tone==='erase'?0:tone==='hard'?-127:127,strength);
+ renderFlexPaint();
+}
+function addFlexUndo(){flexUndo.push(volumeData.flex.slice());if(flexUndo.length>10)flexUndo.shift();}
+function wireFlex(){
+ const c=$('#volumeBrushCanvas');
+ flexResize=new ResizeObserver(renderFlexPaint);flexResize.observe($('#volumeBrushLayer'));
+ c.addEventListener('pointerdown',e=>{
+  if(!volumeData?.flexReady||flexStroke||e.button>0)return;
+  e.preventDefault();c.setPointerCapture(e.pointerId);addFlexUndo();
+  const point=flexPoint(e);flexStroke={id:e.pointerId,point};flexApply(point,point);syncFlexControls();
+ });
+ c.addEventListener('pointermove',e=>{
+  if(flexStroke?.id!==e.pointerId||!volumeData)return;
+  const p=flexPoint(e);flexApply(flexStroke.point,p);flexStroke.point=p;
+ });
+ c.addEventListener('pointerup',e=>{
+  if(flexStroke?.id!==e.pointerId)return;flexStroke=null;
+  syncFlexControls();saveFlex(volumeData);
+ });
+ const cancel=e=>{
+  if(flexStroke?.id!==e.pointerId)return;flexStroke=null;
+  volumeData.flex=flexUndo.pop()||volumeData.flex;renderFlexPaint();syncFlexControls();
+ };
+ c.addEventListener('pointercancel',cancel);
+ c.addEventListener('lostpointercapture',cancel);
+ $('#volumeBrush').onclick=()=>showFlexBrush($('#volumeBrushLayer').hidden);
+ $('#volumeBrushUndo').onclick=()=>{
+  if(!flexUndo.length||!volumeData)return;
+  volumeData.flex=flexUndo.pop();renderFlexPaint();syncFlexControls();saveFlex(volumeData);
+ };
+ $('#volumeBrushReset').onclick=()=>{
+  if(!volumeData)return;addFlexUndo();volumeData.flex.fill(0);renderFlexPaint();syncFlexControls();saveFlex(volumeData);
+ };
+ $('#volumeDynamics').onchange=e=>{S.volumeDynamics=e.currentTarget.checked;saveSettings();refreshDynamics();};
+ $('#volumeSoftness').oninput=e=>{S.volumeFlex=Number(e.currentTarget.value);refreshDynamics();};
+ $('#volumeSoftness').onchange=saveSettings;
+}
+
+wireFlex();
 $('#volumeClose').onclick=closeVolume;
 volumeDialog.addEventListener('cancel',e=>{e.preventDefault();closeVolume();});
 $('#volumeAngle').oninput=e=>volumeRenderer?.setAngle(+e.currentTarget.value);

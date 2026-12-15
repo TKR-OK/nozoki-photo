@@ -62,8 +62,10 @@ def bind(m):
     rad=max(math.dist(m[0][i:i+3],center) for i in range(0,len(m[0]),3))
     uniform(program,'uCenter',center);uniform(program,'uScale',[.88/rad,.88/rad]);uniform(program,'uDepthScale',[.88/rad])
     return len(ix)
-def turn(count,angle,photo=True):
+def turn(count,angle,photo=True,soft=(0,0,0),hard=(0,0,0),response=0):
     a=math.radians(angle)
+    uniform(program,'uFlexMotion',soft);uniform(program,'uFlexQuick',hard)
+    gl('VertexAttrib1f',None,U,F)(4,response)
     uniform(program,'uTurn',[math.cos(a),math.sin(a)])
     uniform(program,'uPhoto',[1 if photo else 0],'i')
     gl('Clear',None,U)(0x4000|0x0100)
@@ -100,6 +102,12 @@ for label,m in zip(('sphere','ellipse'),meshes):
     assert turn(n,45,False)!=pics[2], '45° should preserve some usable source color'
     side=[tuple(pics[4][i:i+4]) for i in range(0,len(pics[4]),4) if pics[4][i+3]]
     assert all(r>b*3 and 15<=b<=26 and r<220 for r,g,b,a in side), 'no huge photo streaks or all-gray surface at 90°'
+    if label=='sphere':
+        assert turn(n,0,soft=(.12,0,0),hard=(.06,0,0),response=0)==pics[0]
+        flex=turn(n,0,soft=(.12,0,0),hard=(.06,0,0),response=1)
+        assert flex!=pics[0]
+        assert turn(n,0,soft=(.12,0,0),hard=(.06,0,0),response=.25) not in (pics[0],flex)
+        assert turn(n,0,response=1)==pics[0]
     images+=pics
 if len(sys.argv)>2:
     from PIL import Image,ImageDraw
@@ -111,4 +119,4 @@ if len(sys.argv)>2:
         sheet.paste(cropped,(x,y+24),cropped)
         draw.text((x+10,y+4),f"{'Sphere' if j<5 else 'Ellipse'} / {angles[j%5]:+d} deg",fill=(224,235,249))
     sheet.save(sys.argv[2])
-print('Exact runtime mesh and GLSL, thickness, local foreground colour at 90°, no holes across the centre, GL errors 0')
+print('Exact runtime mesh and GLSL, thickness, local foreground colour at 90°, no holes across centre, rigid / soft / spring restitution pixels, GL errors 0')

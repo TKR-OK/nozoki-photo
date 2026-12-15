@@ -13,11 +13,11 @@ test('three tasks, old configuration/input IDs preserved but puppet tools inert'
  const menu=region('<nav id="bar"','</nav>'),retired=region('<div id="retiredMotionControls"','<dialog id="volumeDialog"');
  assert.deepEqual([...menu.matchAll(/\sid="([^"]+)"/g)].map(m=>m[1]),['bar','viewMode','createMode','btnSettings']);
  assert.match(retired,/hidden inert aria-hidden="true"/);
- for(const id of ['layerEnabled','btnRig','layerSample','armMeshEnabled','btnRigAuto','headTools','pullReach'])assert.ok(retired.includes('id="'+id+'"'));
+ for(const id of ['layerEnabled','layerSample','armMeshEnabled','pullReach'])assert.ok(retired.includes('id="'+id+'"'));
  assert.match(region('<aside id="viewTray"','</aside>'),/id="tiltStart"/);
- assert.match(html,/const PUPPET_TOOLS_ENABLED = false;/);
- assert.match(region('function loadMotion(', 'function paintTarget('),/if\(PUPPET_TOOLS_ENABLED\)loadPhotoEyes\(key\)/);
- assert.match(region('function endRigEdit(', 'const setupTitles'),/if\(PUPPET_TOOLS_ENABLED\)\{saveRig\(\);saveMask\(\);\}/);
+ assert.match(html,/const SEGMENTED_PUPPET_ENABLED = false;/);
+ assert.match(region('function loadMotion(', 'function paintTarget('),/if\(CHARACTER_TOOLS_ENABLED\)loadPhotoEyes\(key\)/);
+ assert.match(region('function endRigEdit(', 'const setupTitles'),/if\(CHARACTER_TOOLS_ENABLED&&editMode!=='cut'\)\{saveRig\(\);saveMask\(\);\}/);
 });
 test('iPad width/height layout and direct 45/90 routes without motion permission',()=>{
  const css=region('<style>','</style>'),modal=region('<dialog id="volumeDialog"','</dialog>');
@@ -31,13 +31,14 @@ test('iPad width/height layout and direct 45/90 routes without motion permission
 test('actual guide distinguishes absent, loading and ready depth/contour',()=>{
  const code=region('function renderSetup() {','function showUI() {');
  const pre=`
- const img={src:{}},setup={src:img.src,active:true,step:0,checking:false};let depth=null,cut=null,motionReady=null;
- const rows=['depth','cut','volume'].map(k=>({dataset:{ready:k},setAttribute(n,v){this[n]=v},removeAttribute(n){delete this[n]}}));
+ const img={src:{}},setup={src:img.src,active:true,step:0,checking:false};let depth=null,cut=null,motionReady=null,rigEdit=false,rig=null;
+ const rows=['depth','cut','character','volume'].map(k=>({dataset:{ready:k},setAttribute(n,v){this[n]=v},removeAttribute(n){delete this[n]}}));
  const document={body:{classList:{toggle(){}}},querySelectorAll:()=>rows};const nodes={};const $=id=>nodes[id]??={};
- const setupTitles=['深度を用意','被写体の輪郭','立体ビュー'];function syncFocalControls(){}
+ const setupTitles=['深度を用意','被写体の輪郭','骨格・表情（任意）','立体ビュー'];function syncFocalControls(){}
  `;
  const h=new Function(pre+code+`return {renderSetup,rows,nodes,setup,set(d,c,r){depth=d;cut=c;motionReady=r?img.src:null}}`)();
  h.renderSetup();assert.equal(h.nodes['#btnSetupNext'].disabled,true);
  h.set({},null,false);h.setup.step=1;h.renderSetup();assert.equal(h.nodes['#btnSetupEdit'].disabled,true);assert.equal(h.rows[0].textContent,'深度 ✓');
- h.set({},{},true);h.setup.step=2;h.renderSetup();assert.equal(h.rows[2]['aria-current'],'step');assert.equal(h.nodes['#btnSetupNext'].textContent,'立体で見る');
+ h.set({},{},true);h.setup.step=2;h.renderSetup();assert.equal(h.rows[2]['aria-current'],'step');assert.equal(h.nodes['#btnSetupNext'].textContent,'省略して次へ');
+ h.setup.step=3;h.renderSetup();assert.equal(h.rows[3]['aria-current'],'step');assert.equal(h.nodes['#btnSetupNext'].textContent,'立体で見る');
 });
