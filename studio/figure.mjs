@@ -13,17 +13,25 @@ const canonical={
  Lp:[46,69],Lk:[42,98],La:[40,126],Lf:[38,133],
  Rp:[64,69],Rk:[68,98],Ra:[70,126],Rf:[72,133]
 };
+export const figurePresets=Object.freeze(['balanced','athletic','feminine','stylized']);
+const priors={
+  // head, neck, upper trunk, waist, hip, upper arm, forearm, hand, thigh, calf
+  balanced:[10.2,5.3,17,12.4,15.5,6.7,4.75,4,8.4,5.4],
+  athletic:[10.5,6.2,18.3,13.1,16.2,7.6,5.2,4.2,9.4,6.1],
+  feminine:[10.2,5.3,15,10.4,17,6,4.75,4,9.4,5.4],
+  stylized:[12.1,5.1,15.8,10.7,15.3,5.95,4.35,4.15,8.15,5.0],
+};
 function segments(preset){
-  const f=preset==='feminine';
+  const [head,neck,upper,waist,hip,arm,forearm,hand,thigh,calf]=priors[preset];
   return [
-    ['head','neck',10.2,7,'head',.85],['neck','chest',5.3,f?15:17,'shoulders',.75],
-    ['chest','waist',f?15:17,f?10.4:12.4,'waist',.84],
-    ['waist','pelvis',f?10.4:12.4,f?17:15.5,'hips',.82],
+    ['head','neck',head,neck+1.7,'head',.85],['neck','chest',neck,upper,'shoulders',.75],
+    ['chest','waist',upper,waist,'waist',.84],
+    ['waist','pelvis',waist,hip,'hips',.82],
     ...['L','R'].flatMap(s=>[
-      [s+'s',s+'e',f?6:6.7,4.75,'limbs',.8],[s+'e',s+'w',4.8,3.35,'limbs',.78],
-      [s+'w',s+'h',3.35,4,'limbs',.67],
-      [s+'p',s+'k',f?9.4:8.4,5.3,'limbs',.81],
-      [s+'k',s+'a',5.4,3.6,'limbs',.8],[s+'a',s+'f',3.6,4.15,'limbs',.65]
+      [s+'s',s+'e',arm,forearm,'limbs',.8],[s+'e',s+'w',forearm+.05,3.35,'limbs',.78],
+      [s+'w',s+'h',3.35,hand,'limbs',.67],
+      [s+'p',s+'k',thigh,calf-.1,'limbs',.81],
+      [s+'k',s+'a',calf,3.6,'limbs',.8],[s+'a',s+'f',3.6,4.15,'limbs',.65]
     ])
   ];
 }
@@ -127,14 +135,44 @@ function fitPoints(points,w,h,normalized){
   return {world,body,width};
 }
 
-export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',offsets={},normalized=true}){
+export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',offsets={},placement={},pointsInImage=false,normalized=true}){
   const n=w*h;
   if(!Number.isInteger(w)||!Number.isInteger(h)||w<16||h<16||mask?.length!==n)return null;
   const fit=fitPoints(points,w,h,normalized);if(!fit)return null;
-  const {world,body,width}=fit,{bones,verts,indices,depths,rim,boundary,wireIndices}=template(preset==='feminine'?'feminine':'balanced');
+  preset=figurePresets.includes(preset)?preset:'balanced';
+  const {world,body,width}=fit,{bones,verts,indices,depths,rim,boundary,wireIndices}=template(preset);
   const value=(key,lo,hi)=>clamp(Number.isFinite(offsets[key])?offsets[key]:1,lo,hi);
   const shifted=(key)=>Number.isFinite(offsets[key])?clamp(offsets[key],-body*.25,body*.25):0;
-  const shx=shifted('x'),shy=shifted('y'),height=value('depth',.5,1.6);
+  const height=value('depth',.5,1.6);
+  function param(key,lo,hi,fallback=0){
+    return Number.isFinite(placement?.[key])?clamp(placement[key],lo,hi):fallback;
+  }
+  const shx=pointsInImage?0:param('x',-w*.45,w*.45,shifted('x'));
+  const shy=pointsInImage?0:param('y',-h*.45,h*.45,shifted('y'));
+  const scale=pointsInImage?1:param('scale',.55,1.5,1);
+  const radians=Math.PI/180, yaw=param('yaw',-50,50)*radians,
+    pitch=param('pitch',-30,30)*radians,roll=pointsInImage?0:param('roll',-35,35)*radians;
+  const cyw=Math.cos(yaw),syw=Math.sin(yaw),cpt=Math.cos(pitch),spt=Math.sin(pitch),
+    croll=Math.cos(roll),sroll=Math.sin(roll);
+  let x0=w,x1=0,y0=h,y1=0;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(mask[y*w+x]>=128){
+    x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+  }
+  if(x1<=x0||y1<=y0)return null;
+  const mx=(x0+x1)/2,my=(y0+y1)/2;
+  function place(x,y){
+    const dx=(x-mx)*scale,dy=(y-my)*scale;
+    return [mx+dx*croll-dy*sroll+shx,my+dx*sroll+dy*croll+shy];
+  }
+  function pose(x,y,z,cx,cy){
+    if(!yaw&&!pitch)return [...place(x,y),z*scale];
+    // Rotate local cross-sections, not the landmarks/distance between
+    // joints. Bounded screen displacement limits folds in steep curves.
+    const dx=x-cx,dy=y-cy;
+    const rx=dx*cyw+z*syw, rz=z*cyw-dx*syw;
+    const ry=dy*cpt-rz*spt, nz=rz*cpt+dy*spt;
+    return [...place(x+.44*(rx-dx),y+.44*(ry-dy)),nz*scale];
+  }
   const maskAt=(x,y)=>{
     x=Math.round(x);y=Math.round(y);
     return x>=0&&y>=0&&x<w&&y<h&&mask[y*w+x]>=128;
@@ -175,10 +213,10 @@ export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',of
   });
   if(worldBones.some(b=>!b))return null;
   const positions=new Float32Array(verts.length*3),uv=new Float32Array(verts.length*2);
-  let inside=0;
+  let inside=0,originalInside=0;
   for(let i=0;i<verts.length;i++){
     const {v,shell}=verts[i];
-    let x=0,y=0,sw=0,zScale=0;
+    let x=0,y=0,cx=0,cy=0,sw=0,zScale=0;
     for(const [j,weight] of shell){
       const [a,b]=bones[j],[l,d,L]=local(v,canonical[a],canonical[b]),p=worldBones[j];
       const t=clamp((l/L-.15)/.35,0,2), k=Math.min(1,Math.floor(t));
@@ -186,13 +224,16 @@ export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',of
       const forward=l*p.ratio, tail=clamp(l,0,L)*p.ratio;
       const along=tail+(forward-tail)*clamp(p.typical/p.ratio,.55,1.5);
       x+=(p.a[0]+p.u*along-p.v*across)*weight;y+=(p.a[1]+p.v*along+p.u*across)*weight;
+      cx+=(p.a[0]+p.u*tail)*weight;cy+=(p.a[1]+p.v*tail)*weight;
       zScale+=p.typical*weight;sw+=weight;
     }
-    x=x/sw+shx;y=y/sw+shy;
-    if(maskAt(x,y))inside++;
-    const px=clamp(x,0,w-1),py=clamp(y,0,h-1);
-    const relief=maskAt(x,y)?aiScale(px,py):1;
-    positions.set([x,y,rim[i]?0:depths[i]*zScale/sw*height*relief],i*3);uv.set([px,py],i*2);
+    x/=sw;y/=sw;
+    const original=maskAt(x,y);
+    if(original)originalInside++;
+    const relief=original?aiScale(x,y):1;
+    const depth0=rim[i]?0:depths[i]*zScale/sw*height*relief;
+    const guess=pose(x,y,depth0,cx/sw,cy/sw);
+    positions.set(guess,i*3);
   }
   // Fair only the outer rim after anatomical fitting, preserving the
   // vertex topology and the source coordinates used to sample texture.
@@ -205,6 +246,13 @@ export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',of
     for(const [i,nbr] of links)if(nbr.length===2)
       for(let k=0;k<2;k++)positions[3*i+k]=.60*p[3*i+k]+.20*(p[3*nbr[0]+k]+p[3*nbr[1]+k]);
   }
+  const quality=new Float32Array(verts.length);
+  for(let i=0;i<verts.length;i++){
+    const x=positions[i*3],y=positions[i*3+1];
+    uv.set([clamp(x,0,w-1),clamp(y,0,h-1)],i*2);
+    if(maskAt(x,y)){quality[i]=1;inside++;}
+    else if(maskAt(x+1,y)||maskAt(x-1,y)||maskAt(x,y+1)||maskAt(x,y-1))quality[i]=.45;
+  }
   let bad=0;
   for(let i=0;i<indices.length;i+=3){
     const a=indices[i]*3,b=indices[i+1]*3,c=indices[i+2]*3;
@@ -212,7 +260,7 @@ export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',of
     if((bx-ax)*(cy-ay)-(by-ay)*(cx-ax)<=-.02)bad++;
   }
   const coverage=inside/verts.length, folded=bad/(indices.length/3);
-  if(coverage<.72||folded>.115)return null;
-  return {positions,uv,indices:indices.slice(),wireIndices:wireIndices.slice(),status:'fitted',coverage,folded,
-    guides:Object.entries(world).map(([key,[x,y]])=>({key,x:x+shx,y:y+shy}))};
+  if(originalInside/verts.length<.72||coverage<.32||folded>.115)return null;
+  return {positions,uv,indices:indices.slice(),wireIndices:wireIndices.slice(),status:'fitted',coverage,folded,quality,preset,
+    guides:Object.entries(world).map(([key,p])=>{const [x,y]=place(...p);return {key,x,y};})};
 }

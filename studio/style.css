@@ -128,3 +128,19 @@ dialog::backdrop{background:#20203b50}
 .figure-grid{display:grid;grid-template-columns:auto minmax(25px,1fr) 39px;align-items:center;column-gap:7px;margin-top:8px}
 .figure-grid input[type=range]{height:31px;margin:0}
 .figure-grid label,.figure-grid output{font-size:11px}
+
+#fitSteps{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:13px}
+#fitSteps span{background:#f1eef7;border-radius:8px;text-align:center;padding:8px 2px;color:var(--muted);font-size:11px;white-space:nowrap}
+#fitSteps span[aria-current=step]{background:#e9e3ff;color:#5138b7;font-weight:700}
+#fitPresets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:9px}
+#fitPresets button{min-width:0;display:grid;justify-items:center;gap:3px;min-height:72px;padding:5px 1px;font-size:10px;line-height:1.3;white-space:normal}
+#fitPresets svg{width:29px;height:38px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.4}
+#fitPlacement details{font-size:11px;margin-top:7px}
+#fitJoint{min-height:42px;font:inherit;border:1px solid var(--edge);border-radius:8px;background:#fff;padding:6px}
+#fitAi{margin-top:10px}
+#fitReview{margin:13px 0}
+#fitReview button{flex:1;font-size:12px}
+.fit-next{position:sticky;bottom:0;background:white;padding:7px 0 2px}
+.fit-history{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 2px}
+.fit-history button{font-size:11px;padding:0 8px}
+#figureFit{margin-top:7px;min-height:35px;font-size:11px}

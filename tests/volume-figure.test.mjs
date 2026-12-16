@@ -46,3 +46,35 @@ test('pathological fits give a safe fallback',()=>{
   const p=fixture();assert.equal(fitFigure({...p,mask:new Uint8Array(p.w*p.h)}),null);
   p.points[26].y=10;assert.equal(fitFigure(p),null);
 });
+
+test('four selectable priors produce materially distinct welded geometry',()=>{
+  const s=fixture();
+  const shell=['balanced','athletic','feminine','stylized'].map(preset=>fitFigure({...s,preset}));
+  assert.ok(shell.every(f=>f?.coverage>.78));
+  assert.equal(new Set(shell.map(f=>f.indices.length)).size,4);
+});
+
+test('orientation changes the actual mesh and its UV, not just the guides',()=>{
+  const s=fixture(),neutral=fitFigure(s),zero=fitFigure({...s,placement:{yaw:0,pitch:0,roll:0,x:0,y:0,scale:1}});
+  assert.deepEqual(neutral.positions,zero.positions);
+  const tilted=fitFigure({...s,placement:{yaw:35,pitch:20}});
+  assert.ok(tilted);
+  assert.deepEqual(tilted.indices,neutral.indices);
+  assert.ok(tilted.positions.some((v,i)=>i%3===2&&Math.abs(neutral.positions[i]-v)>3));
+  assert.ok(tilted.uv.some((v,i)=>Math.abs(neutral.uv[i]-v)>1));
+  assert.deepEqual(tilted.guides,neutral.guides);
+  for(let i=0;i<tilted.positions.length/3;i++){
+    assert.ok(Math.abs(tilted.uv[i*2]-Math.max(0,Math.min(s.w-1,tilted.positions[i*3])))<1e-5);
+  }
+});
+
+test('image-space edited guides do not receive placement translation, scale, or roll twice',()=>{
+  const s=fixture(),base=fitFigure(s);
+  const baked=fitFigure({...s,pointsInImage:true,placement:{x:20,y:-10,scale:1.4,roll:22}});
+  assert.ok(baked);
+  assert.deepEqual(base.positions,baked.positions);
+  assert.deepEqual(base.guides,baked.guides);
+  const raw=fitFigure({...s,placement:{x:7,y:-3,scale:.9,roll:10}});
+  assert.ok(raw);
+  assert.notDeepEqual(raw.guides,base.guides);
+});

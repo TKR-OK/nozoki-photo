@@ -14,6 +14,7 @@ import {partEditor,seamOverlay} from './part-edit.mjs';
 import {fitFigure} from './figure.mjs';
 import {fitTexture} from './figure-projection.mjs';
 import {figureEditor} from './figure-edit.mjs';
+import {figureFlow} from './figure-flow.mjs';
 import {figureSample,figurePoints} from './figure-sample.mjs';
 import * as demonstration from './full-sample.mjs';
 import {entries,savePiece,transact,toBlob,decode,sphere} from './local.mjs';
@@ -21,7 +22,7 @@ const $=id=>document.getElementById(id), canvas=$('scene');
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const angles=Array.from(document.querySelectorAll('[data-deg]'));
 const camera={angle:0,x:0,y:0,zoom:1,thickness:1,clay:false,tint:0,wire:false};
-let gl,work,editor,mode,job,dirty=false,noticeTimer;
+let gl,work,editor,mode,job,flow,dirty=false,noticeTimer;
 function notice(message,delay=3800){
   clearTimeout(noticeTimer);$('toast').textContent=message;$('toast').hidden=false;
   if(delay)noticeTimer=setTimeout(()=>$('toast').hidden=true,delay);
@@ -52,8 +53,8 @@ const figFields={figShoulders:'shoulders',figWaist:'waist',figHips:'hips',figLim
 const figureDefaults=(preset='balanced')=>({enabled:false,preset,offsets:{}});
 function fit(data,override,modelDepth){
   const points=override??data.figurePoints??data.points;
-  const {preset='balanced',offsets={}}=data.figureSetup??{};
-  return fitFigure({...data,normalized:false,points,preset,offsets,depth:modelDepth});
+  const {preset='balanced',offsets={},placement}=data.figureSetup??{};
+  return fitFigure({...data,normalized:false,points,preset,offsets,placement,pointsInImage:true,depth:modelDepth});
 }
 function showFigure(data){
   const setup=data.figureSetup??figureDefaults(),active=!!data.figure;
@@ -63,7 +64,7 @@ function showFigure(data){
   if(!active)camera.wire=false;
   else camera.wire=$('figureWire').checked;
   $('figureInfo').textContent=active
-    ?'人型の頂点を合わせました（'+data.figure.positions.length/3+'頂点）。'+(data.pointSource==='preset'&&!data.figurePoints?'サンプルの関節を使用。':'写真にない面は質感を補いません。')
+    ?'人型の頂点を合わせました（'+data.figure.positions.length/3+'頂点）。'+(data.pointSource==='preset'&&!data.figurePoints?'サンプルの関節を使用。':'写真にない面は質感を補いません。')+(setup.placement?' 左右 '+Math.round(setup.placement.yaw)+'° / 上下 '+Math.round(setup.placement.pitch)+'°。':'')
     :setup.enabled?'この画像では無理に人型を使わず、元の立体を表示中です。':'関節と輪郭を使い、人型の型に画像を合わせます。';
 }
 function showParts(data){
@@ -157,7 +158,11 @@ function construct(data){
   data.figure=null;
   if(data.figureSetup?.enabled){
     const f=fit(data,undefined,data.strength>0?depth:undefined);
-    if(f)data.figure={...f,...fitTexture({...data,indices:f.indices,uv:f.uv})};
+    if(f){
+      const texture=fitTexture({...data,indices:f.indices,uv:f.uv});
+      if(f.quality)texture.quality=texture.quality.map((q,i)=>Math.min(q,f.quality[i]||0));
+      data.figure={...f,...texture};
+    }
   }
   gl.upload(data);work=data;showFigure(data);
   $('depthRow').hidden=!data.depth;showParts(data);
@@ -209,11 +214,11 @@ function reset(){
 }
 function wake(duration=80){
   settle=Math.max(settle,performance.now()+duration);
-  if(!animation&&!editor&&!document.hidden)animation=requestAnimationFrame(frame);
+  if(!animation&&!editor&&!flow&&!document.hidden)animation=requestAnimationFrame(frame);
 }
 function frame(now){
   animation=0;
-  if(!work||editor||document.hidden)return;
+  if(!work||editor||flow||document.hidden)return;
   const dt=Math.min(.05,(now-last)/1000);last=now;
   const t=now/1000,amount=+$('soft').value/100,idle=$('idle').checked&&amount>0;
   const age=(now-impulse)/1000;
@@ -226,7 +231,7 @@ function frame(now){
   if(idle||touch||now<settle||kick)animation=requestAnimationFrame(frame);
 }
 document.addEventListener('visibilitychange',()=>{clearPointers();if(!document.hidden){work?.elastic.reset();wake();}});
-new ResizeObserver(()=>{if(editor)editor.draw();else wake();}).observe($('workarea'));
+new ResizeObserver(()=>{if(flow)flow.draw();else if(editor)editor.draw();else wake();}).observe($('workarea'));
 $('reset').onclick=()=>{reset();notice('正面・等倍に戻しました',1100);};
 angles.forEach(b=>b.onclick=()=>{clearPointers();angle(+b.dataset.deg);wake(2000);});
 function gesture(rotate){
@@ -258,7 +263,9 @@ function useFigure(){
   if(f){configureFigure(setup);return;}
   infer('figure');
 }
-$('fromFigure').onclick=$('figureFit').onclick=useFigure;
+$('figureFit').onclick=useFigure;
+$('fromFigure').onclick=()=>{if(!work.figure&&!work.figureSetup.enabled&&(work.figurePoints||work.points))useFigure();else if(!work.figure)startFit();};
+$('figureStart').onclick=startFit;
 $('fromPixels').onclick=()=>{if(work.figureSetup.enabled)configureFigure({...work.figureSetup,enabled:false});};
 $('figurePreset').onchange=()=>configureFigure({...work.figureSetup,preset:$('figurePreset').value});
 $('figureWire').onchange=()=>{camera.wire=!!work.figure&&$('figureWire').checked;wake();};
@@ -311,6 +318,36 @@ canvas.onpointerup=canvas.onlostpointercapture=canvas.onpointercancel=e=>{
 canvas.addEventListener('wheel',e=>{
   e.preventDefault();camera.zoom=clamp(camera.zoom*Math.exp(-e.deltaY*.001),.55,4);wake();
 },{passive:false});
+function startFit(){
+  if(!work||flow||editor||job)return;
+  clearPointers();work.elastic.reset();
+  $('controls').hidden=canvas.hidden=$('quick').hidden=$('reset').hidden=true;
+  $('fitStage').hidden=$('paint').hidden=false;
+  $('open').disabled=$('more').disabled=true;
+  $('label').textContent='人型 · 下絵';
+  document.querySelector('aside').scrollTop=0;
+  function close(){
+    flow?.dispose();flow=null;
+    $('controls').hidden=canvas.hidden=$('quick').hidden=$('reset').hidden=false;
+    $('fitStage').hidden=$('paint').hidden=true;
+    $('open').disabled=$('more').disabled=false;
+    $('label').textContent=work.title+(work.depth&&work.depthSource!=='preset'?' · AI':'');
+    document.querySelector('aside').scrollTop=0;
+    gesture(turn);wake();
+  }
+  flow=figureFlow(work,{
+    fit:(points,setup)=>fit({...work,figureSetup:setup},points,work.depth?.map(v=>.5+(v-.5)*work.strength)),
+    suggest:async(signal,onProgress)=>(await pose({...work,signal,onProgress})).points,
+    apply:(points,figureSetup)=>{
+      try{
+        construct({...work,figurePoints:points,figureSetup,figureDraft:undefined});
+        if(!work.figure)throw Error('この配置は採用できません。関節点を調整してください。');
+        dirty=true;close();notice('配置とボーンを反映しました。左右に回して確認できます。');
+      }catch(e){notice(e.message);}
+    },
+    cancel:close,notice,
+  });
+}
 function editing(type){
   mode=type;clearPointers();work.elastic.reset();const enabled=!!type;
   $('controls').hidden=canvas.hidden=$('quick').hidden=$('reset').hidden=enabled;
