@@ -11,7 +11,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.2</small></div>
+  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.3</small></div>
   <button class="primary" id="open"><span class="plus">＋</span> 画像を開く</button>
   <input type="file" accept="image/*" hidden id="file">
   <button id="more" aria-label="メニュー" aria-expanded="false">•••</button>
@@ -21,7 +21,8 @@
     <button id="png">表示をPNGで保存</button>
     <hr>
     <button id="sample">MIRA サンプル</button>
-    <button id="fullSampleMenu">全身サンプル</button>
+    <button id="fullSampleMenu">全身サンプル REN</button>
+    <button id="figureSampleMenu">人型サンプル AOI</button>
     <button id="sphere">半球で試す</button>
     <a href="legacy.html" target="_blank" rel="noopener">旧版 v0.14.1 を開く ↗</a>
   </nav>
@@ -40,6 +41,24 @@
   <aside>
     <div id="controls">
       <div class="heading"><h1>前面の立体</h1><button id="clay" aria-pressed="false">形だけ見る</button></div>
+      <div id="template">
+        <div class="seg" role="group" aria-label="立体の作り方"><button id="fromFigure" aria-pressed="false">人型メッシュ</button><button id="fromPixels" aria-pressed="true">画像の立体</button></div>
+        <div class="pair"><button class="tinted" id="figureFit">人型を合わせる</button><button id="figureSample">人型サンプル</button></div>
+        <p class="note" id="figureInfo">関節と輪郭を使い、人型の型に画像を合わせます。</p>
+        <details id="figureOptions">
+          <summary>人型の調整</summary>
+          <div class="row"><label for="figurePreset">プロポーション</label><select id="figurePreset"><option value="balanced">標準</option><option value="feminine">女性フィギュア風</option></select></div>
+          <div class="row"><label for="figureWire">ワイヤーを表示</label><input type="checkbox" role="switch" id="figureWire"></div>
+          <div class="pair"><button id="figureAdjust">関節点を直す</button><button id="figureReset">比率を標準値に</button></div>
+          <div class="figure-grid">
+            <label for="figShoulders">肩幅</label><input type="range" id="figShoulders" min="74" max="128" value="100"><output id="figShouldersVal">100%</output>
+            <label for="figWaist">胴の幅</label><input type="range" id="figWaist" min="74" max="128" value="100"><output id="figWaistVal">100%</output>
+            <label for="figHips">腰の幅</label><input type="range" id="figHips" min="74" max="128" value="100"><output id="figHipsVal">100%</output>
+            <label for="figLimbs">腕・脚の幅</label><input type="range" id="figLimbs" min="74" max="128" value="100"><output id="figLimbsVal">100%</output>
+            <label for="figHead">頭の幅</label><input type="range" id="figHead" min="74" max="128" value="100"><output id="figHeadVal">100%</output>
+          </div>
+        </details>
+      </div>
       <div class="row"><label for="height">厚み</label><output id="heightVal">100%</output></div>
       <input id="height" type="range" min="10" max="175" value="100">
       <div class="pair">
@@ -71,6 +90,10 @@
     </div>
     <div id="editor" hidden>
       <div class="heading"><h2 id="editTitle"></h2><button id="undo">一筆戻す</button></div>
+      <div id="figureTools" hidden>
+        <div class="row"><label for="figureJoint">置く関節点</label><select id="figureJoint"></select></div>
+        <div class="row"><label for="fitGuide">合成ワイヤーを重ねる</label><input type="checkbox" role="switch" id="fitGuide" checked></div>
+      </div>
       <div id="partTools" hidden>
         <div class="row"><label for="partKind">修正する分類</label><select id="partKind"><option value="anatomy">人体の部位</option><option value="material">髪・肌・服</option></select></div>
         <div class="row"><label for="partSelect">ブラシで指定</label><select id="partSelect"></select></div>

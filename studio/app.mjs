@@ -11,12 +11,16 @@ import {editSession} from './edit.mjs';
 import {pose} from './pose.mjs';
 import {ANATOMY,segmentAnatomy} from './anatomy.mjs';
 import {partEditor,seamOverlay} from './part-edit.mjs';
+import {fitFigure} from './figure.mjs';
+import {fitTexture} from './figure-projection.mjs';
+import {figureEditor} from './figure-edit.mjs';
+import {figureSample,figurePoints} from './figure-sample.mjs';
 import * as demonstration from './full-sample.mjs';
 import {entries,savePiece,transact,toBlob,decode,sphere} from './local.mjs';
 const $=id=>document.getElementById(id), canvas=$('scene');
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const angles=Array.from(document.querySelectorAll('[data-deg]'));
-const camera={angle:0,x:0,y:0,zoom:1,thickness:1,clay:false,tint:0};
+const camera={angle:0,x:0,y:0,zoom:1,thickness:1,clay:false,tint:0,wire:false};
 let gl,work,editor,mode,job,dirty=false,noticeTimer;
 function notice(message,delay=3800){
   clearTimeout(noticeTimer);$('toast').textContent=message;$('toast').hidden=false;
@@ -44,13 +48,31 @@ function slider(id,value){
 for(const id of ['height','soft','depth','size','opacity']){
   slider(id);$(id).addEventListener('input',()=>slider(id));
 }
+const figFields={figShoulders:'shoulders',figWaist:'waist',figHips:'hips',figLimbs:'limbs',figHead:'head'};
+const figureDefaults=(preset='balanced')=>({enabled:false,preset,offsets:{}});
+function fit(data,override,modelDepth){
+  const points=override??data.figurePoints??data.points;
+  const {preset='balanced',offsets={}}=data.figureSetup??{};
+  return fitFigure({...data,normalized:false,points,preset,offsets,depth:modelDepth});
+}
+function showFigure(data){
+  const setup=data.figureSetup??figureDefaults(),active=!!data.figure;
+  $('fromFigure').setAttribute('aria-pressed',active);$('fromPixels').setAttribute('aria-pressed',!active);
+  $('figurePreset').value=setup.preset;$('figureWire').disabled=!active;
+  for(const [id,name] of Object.entries(figFields))slider(id,Math.round((setup.offsets[name]??1)*100));
+  if(!active)camera.wire=false;
+  else camera.wire=$('figureWire').checked;
+  $('figureInfo').textContent=active
+    ?'人型の頂点を合わせました（'+data.figure.positions.length/3+'頂点）。'+(data.pointSource==='preset'&&!data.figurePoints?'サンプルの関節を使用。':'写真にない面は質感を補いません。')
+    :setup.enabled?'この画像では無理に人型を使わず、元の立体を表示中です。':'関節と輪郭を使い、人型の型に画像を合わせます。';
+}
 function showParts(data){
   const anyAnatomy=data.anatomy?.some(Boolean),ready=!!data.labels||anyAnatomy;
   const visible=ready&&$('partView').checked,kind=$('partViewKind').value;
-  $('partViewRow').hidden=!ready;$('shadowRow').hidden=!data.labels;
+  $('partViewRow').hidden=!ready;$('shadowRow').hidden=!data.labels||!!data.figure;
   $('partViewKindRow').hidden=!visible;
-  $('foldsRow').hidden=!data.depth;
-  $('overlapRow').hidden=$('overlapInfo').hidden=!(data.depth&&ready);
+  $('foldsRow').hidden=!data.depth||!!data.figure;
+  $('overlapRow').hidden=$('overlapInfo').hidden=!(data.depth&&ready)||!!data.figure;
   $('partsLegend').hidden=!visible;
   camera.tint=visible?(kind==='anatomy'?2:1):0;
   if(visible){
@@ -132,7 +154,12 @@ function construct(data){
   data.material=mapMaterials({...data,soft:volume.soft});
   jointMaterial(data);data.anatomyOverlay=seamOverlay(data);
   data.auto=data.material.soft;updateMaterial(data);
-  gl.upload(data);work=data;
+  data.figure=null;
+  if(data.figureSetup?.enabled){
+    const f=fit(data,undefined,data.strength>0?depth:undefined);
+    if(f)data.figure={...f,...fitTexture({...data,indices:f.indices,uv:f.uv})};
+  }
+  gl.upload(data);work=data;showFigure(data);
   $('depthRow').hidden=!data.depth;showParts(data);
   $('analysisInfo').textContent=data.depth?(data.depthSource==='preset'?'サンプルの手作業設定。':'AI推定済み。')+' 0%で深度補正なしと比較できます。':'AIは端末内で実行。初回にモデル約71 MBを取得します。';
   $('label').textContent=data.title+(data.depth&&data.depthSource!=='preset'?' · AI':'');
@@ -148,18 +175,21 @@ function create(source,title,saved){
   const paint=saved?.paint??new Float32Array(w*h);
   const {height=100,soft=80,depth=100,folds=true,shadow=false,overlap=true}=saved?.config??{};
   $('folds').checked=folds;$('shadow').checked=shadow;$('partView').checked=false;$('overlap').checked=overlap;
-  $('partViewKind').value='anatomy';
+  $('partViewKind').value='anatomy';$('figureWire').checked=false;
   let annotations={};
   if(saved){
-    const {labels,partConfidence,partSource,points,pointSource,fixAnatomy,fixMaterial,depth,confidence,depthSource}=saved;
-    annotations={rawLabels:saved.rawLabels??labels,rawPartConfidence:saved.rawPartConfidence??partConfidence,partSource,points,pointSource,fixAnatomy,fixMaterial,depth,confidence,depthSource};
+    const {labels,partConfidence,partSource,points,pointSource,fixAnatomy,fixMaterial,depth,confidence,depthSource,figurePoints,figureSetup}=saved;
+    annotations={rawLabels:saved.rawLabels??labels,rawPartConfidence:saved.rawPartConfidence??partConfidence,partSource,points,pointSource,fixAnatomy,fixMaterial,depth,confidence,depthSource,figurePoints,figureSetup};
   }else if(title==='MIRA · 07'){
     annotations={...sampleParts(w,h,mask),partSource:'preset'};
     $('partViewKind').value='material';
+  }else if(title==='AOI · 12'){
+    annotations={points:figurePoints(w,h),pointSource:'preset',figureSetup:{...figureDefaults('feminine'),enabled:true}};
+    $('figureOptions').open=true;
   }else if(title==='全身サンプル'){
     annotations={...demonstration.demoLabels?.(w,h,mask),...demonstration.demoDepth?.(w,h,mask),points:demonstration.demoPoints(w,h),pointSource:'preset',partSource:'preset',depthSource:'preset'};
   }
-  construct({w,h,source,title,rgba,mask,paint,strength:depth/100,folds,shadow,overlap,...annotations});
+  construct({w,h,source,title,rgba,mask,paint,strength:depth/100,folds,shadow,overlap,...annotations,figureSetup:annotations.figureSetup??figureDefaults()});
   slider('height',height);slider('soft',soft);slider('depth',depth);
   camera.thickness=height/100;camera.clay=false;
   $('clay').setAttribute('aria-pressed','false');$('idle').checked=false;
@@ -217,6 +247,25 @@ $('partView').onchange=$('partViewKind').onchange=()=>{showParts(work);wake();};
 $('folds').onchange=$('shadow').onchange=$('overlap').onchange=()=>{
   construct({...work,folds:$('folds').checked,shadow:$('shadow').checked,overlap:$('overlap').checked});dirty=true;
 };
+function configureFigure(setup){
+  construct({...work,figureSetup:setup});dirty=true;
+  if(setup.enabled&&!work.figure)notice('この形では人型を合わせられません。全身が見える画像か、関節点の修正をお試しください。',6000);
+  return !!work.figure;
+}
+function useFigure(){
+  const setup={...work.figureSetup,enabled:true};
+  const f=fit({...work,figureSetup:setup});
+  if(f){configureFigure(setup);return;}
+  infer('figure');
+}
+$('fromFigure').onclick=$('figureFit').onclick=useFigure;
+$('fromPixels').onclick=()=>{if(work.figureSetup.enabled)configureFigure({...work.figureSetup,enabled:false});};
+$('figurePreset').onchange=()=>configureFigure({...work.figureSetup,preset:$('figurePreset').value});
+$('figureWire').onchange=()=>{camera.wire=!!work.figure&&$('figureWire').checked;wake();};
+$('figureReset').onclick=()=>configureFigure({...work.figureSetup,offsets:{}});
+for(const [id,key] of Object.entries(figFields)){
+  const input=$(id);input.oninput=()=>slider(id);input.onchange=()=>configureFigure({...work.figureSetup,offsets:{...work.figureSetup.offsets,[key]:+input.value/100}});
+}
 function point(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
 function pair(){
   const [a,b]=pointers.values();
@@ -269,20 +318,27 @@ function editing(type){
   $('open').disabled=$('more').disabled=enabled;
   $('label').textContent=enabled?'正面 · 編集中':work.title+(work.depth&&work.depthSource!=='preset'?' · AI':'');
   document.querySelector('aside').scrollTop=0;
-  const partMode=type==='parts';
-  $('partTools').hidden=!partMode;$('tools').hidden=partMode;
+  const partMode=type==='parts',figureMode=type==='figure';
+  $('partTools').hidden=!partMode;$('figureTools').hidden=!figureMode;$('tools').hidden=partMode||figureMode;
+  $('size').hidden=figureMode;$('size').previousElementSibling.hidden=figureMode;
+  if(figureMode){
+    $('editTitle').textContent='人型を下絵に合わせる';
+    $('fill').hidden=$('segment').hidden=$('opacityGroup').hidden=true;
+    $('clear').textContent='点を元に戻す';
+  }
   if(partMode){
     $('editTitle').textContent='部位の境界を直す';
     $('fill').hidden=$('segment').hidden=$('opacityGroup').hidden=true;
     $('clear').textContent='この分類の修正を消す';
     $('editInfo').textContent='関節は白線。灰色は未判定。右・左は絵の人物から見た向きです。部位を選んで、必要な範囲だけ塗って直します。';
   }
-  editor=enabled?(partMode?partEditor(work):editSession(work,type)):null;
-  if(editor)$('hint').textContent=partMode?'境界と関節を見比べ、必要な部分だけ修正します。':type==='mask'?'暗くなった部分は切り取られます。':'赤がやわらかく、青が硬い部分です。';
+  editor=enabled?(figureMode?figureEditor(work,points=>fit(work,points)):partMode?partEditor(work):editSession(work,type)):null;
+  if(editor)$('hint').textContent=figureMode?'白い点をドラッグ。なければ関節を選んでタップ。':partMode?'境界と関節を見比べ、必要な部分だけ修正します。':type==='mask'?'暗くなった部分は切り取られます。':'赤がやわらかく、青が硬い部分です。';
   else{gesture(turn);wake();}
 }
 $('outline').onclick=()=>editing('mask');
 $('partFix').onclick=()=>editing('parts');
+$('figureAdjust').onclick=()=>editing('figure');
 $('material').onclick=()=>editing('paint');
 $('auto').onclick=()=>editor.replace(estimateMask(work));
 $('cancel').onclick=()=>editing(null);
@@ -290,6 +346,10 @@ $('apply').onclick=()=>{
   try{
     if(mode==='mask')construct({...work,mask:editor.value});
     else if(mode==='parts')construct({...work,...editor.value});
+    else if(mode==='figure'){
+      if(!editor.mesh)throw Error('まだ型を合わせられません。見えている関節を確認してください。');
+      construct({...work,figurePoints:editor.value,figureSetup:{...work.figureSetup,enabled:true}});
+    }
     else{work.paint=editor.value;updateMaterial(work);}
     dirty=true;editing(null);notice('立体に反映しました',1800);
   }catch(e){notice(e.message);}
@@ -305,7 +365,20 @@ async function infer(kind){
   try{
     const args={...work,signal:job.signal,onProgress:s=>$('progressText').textContent=s};
     if(kind==='person'){const mask=await cutout(args);editor.replace(mask);notice('抽出結果を確認して、立体に反映してください。');}
-    else if(kind==='parts'){
+    else if(kind==='figure'){
+      const {points}=await pose(args);
+      controller.signal.throwIfAborted();
+      const setup={...work.figureSetup,enabled:true};
+      const aligned=points?.length?fit({...work,figureSetup:setup},points):null;
+      if(!aligned){
+        if(points?.length)work.figureDraft=points;
+        $('figureOptions').open=true;
+        throw Error('姿勢や輪郭を人型の型に合わせられませんでした。全身が正面に近い画像か、関節点の修正をお試しください。');
+      }
+      construct({...work,points,pointSource:'ai',figurePoints:undefined,figureDraft:undefined,figureSetup:setup});
+      dirty=true;$('figureOptions').open=true;
+      notice('関節と輪郭に人型を合わせました。ワイヤーで確認できます。');
+    }else if(kind==='parts'){
       let changes={},limbs=false,coat=false;
       try{
         const {points}=await pose(args);
@@ -357,6 +430,7 @@ $('file').onchange=()=>{
 $('sample').onclick=()=>replace(()=>create(sample(),'MIRA · 07'));
 $('fullSampleMenu').onclick=$('fullSample').onclick=()=>replace(()=>create(demonstration.fullSample(),'全身サンプル'));
 $('sphere').onclick=()=>replace(()=>create(sphere(),'半球'));
+$('figureSample').onclick=$('figureSampleMenu').onclick=()=>replace(()=>create(figureSample(),'AOI · 12'));
 $('save').onclick=async()=>{
   try{
     const item=work;

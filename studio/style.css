@@ -116,3 +116,15 @@ dialog::backdrop{background:#20203b50}
 #partViewKindRow{margin:3px 0 8px}
 #partActions{margin:0 0 8px}
 #partActions button{font-size:12px}
+
+#template{margin:12px 0}
+#template .seg{margin-bottom:8px}
+#template .seg button{flex:1;font-size:13px}
+#figureInfo{margin:6px 0 8px}
+#figureOptions{padding:8px 11px;background:#f8f7fc;border-radius:11px;font-size:12px}
+#figureOptions summary{cursor:pointer;font-weight:600}
+#figureOptions .pair{margin-top:8px}
+#figurePreset,#figureJoint{min-height:39px;font:inherit;padding:5px 8px;border:1px solid var(--edge);border-radius:9px;max-width:60%;color:var(--ink);background:white}
+.figure-grid{display:grid;grid-template-columns:auto minmax(25px,1fr) 39px;align-items:center;column-gap:7px;margin-top:8px}
+.figure-grid input[type=range]{height:31px;margin:0}
+.figure-grid label,.figure-grid output{font-size:11px}
