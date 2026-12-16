@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="theme-color" content="#101a26">
+<title>Nozomi PC Studio | 画像から3D</title><link rel="stylesheet" href="/studio.css">
+</head><body>
+<header><div class="mark" aria-hidden="true">◇</div><div>Nozomi <strong>PC Studio</strong><small> LOCAL 3D / COMFYUI</small></div><a href="/guide" target="_blank" rel="noopener">セットアップ手順 ↗</a></header>
+<main>
+<div class="intro"><div><p>画像からGLB</p><h1>PCで3Dを作る</h1><p>ComfyUIで生成、iPadで鑑賞。画像処理はこのPCの中だけで行います。</p></div><span id="connection">接続を確認中</span></div>
+<div id="mockBadge" class="alert" hidden>テスト用の疑似GPUです。AI生成は行いません。</div>
+<div class="workspace">
+<section class="panel source"><h2><span>1</span> 画像を選ぶ</h2><label for="sourceImage" id="drop"><img id="sourcePreview" alt="選んだ入力画像" hidden><strong id="selectLabel">JPEG・PNGを選択</strong><small>着衣の全身写真やCGを1枚。16 MBまで。</small></label><input type="file" id="sourceImage" accept="image/jpeg,image/png,.jpg,.jpeg,.png"><p id="fileNote">最初は、人物と背景の境がはっきりした画像がおすすめです。</p></section>
+<section class="panel control"><h2><span>2</span> 作り方を選ぶ</h2>
+<div class="comfy-line"><label for="workflow">生成方式</label><button id="comfyCheck">再チェック</button></div>
+<select id="workflow"><option value="hunyuan-shape">Hunyuan3D 2.0｜形だけ</option><option value="pixal3d">Pixal3D INT8｜色・材質つき</option></select>
+<p class="body-note" id="workflowNote">Hunyuan3Dはテクスチャなし。まず形を試す軽い入口です。</p>
+<details id="modelDetails"><summary>ComfyUI・モデルの確認</summary><div id="availability"></div></details>
+<div class="controls"><button id="generate" class="primary" disabled>3Dを作る</button><button id="cancel" hidden>待機を取り消す</button></div>
+<div class="status" id="jobStatus" role="status" aria-live="polite">画像を選んでください。</div>
+<p id="runtimeNote">骨格や体型スライダーは追加しません。見えない部分はAIの推定です。</p></section>
+</div>
+<section class="panel result" id="outputStage" hidden><h2><span>3</span> 完成したGLB</h2><p>PCで確認し、GLBをiPadの「ファイル」へ移すと「キャラクタースタジオ」で開けます。</p>
+<div class="controls"><button class="primary" id="download">GLBを保存</button><a class="button" id="preview" target="_blank" rel="noopener">このPCで3Dを確認 ↗</a></div></section>
+<footer>ComfyUIの設定、モデル、他のジョブは変更しません。処理中の割り込みは行わず、待機中の自分のジョブだけ取り消せます。</footer>
+</main><script src="/studio.js" defer></script></body></html>

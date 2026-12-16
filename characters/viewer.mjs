@@ -223,6 +223,17 @@ $('characterSave').onclick=()=>{
   setTimeout(()=>URL.revokeObjectURL(url),30000);status('調整値を入れたGLBを書き出しました。');
  }catch(e){status(e.message||'書き出しに失敗しました。');}
 };
-try{contextReady();resize();openSample();}
+async function loadEntry(){
+ const job=new URLSearchParams(location.search).get('localJob');
+ if(!job||!['127.0.0.1','localhost'].includes(location.hostname)||!(/^[A-Za-z0-9-]{8,80}$/).test(job)){openSample();return;}
+ const link=document.querySelector('header .back');link.textContent='‹ PC Studio';link.setAttribute('aria-label','PC Studioに戻る');
+ const request=++serial;status('PC StudioのGLBを読み込んでいます…');
+ try{
+  const r=await fetch('/api/jobs/'+encodeURIComponent(job)+'/download');
+  if(!r.ok)throw new Error('PC StudioのGLBを取得できませんでした。保存済みなら「GLBを開く」から選べます。');
+  await showModel(await r.arrayBuffer(),'PC Studio · '+job.slice(0,8),{request});
+ }catch(e){if(request===serial)status(e.message);}
+}
+try{contextReady();resize();loadEntry();}
 catch(e){status(e.message);$('characterSummary').textContent='3D描画を開始できません。';}
 
