@@ -33,11 +33,11 @@ export async function entries(){
 export function toBlob(canvas){
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('画像を保存できません。')),'image/png'));
 }
-export async function savePiece({w,h,source,mask,paint,depth,confidence,labels,partConfidence,partSource},config){
+export async function savePiece({w,h,source,mask,paint,depth,confidence,labels,partConfidence,partSource,pointSource,points,rawLabels,rawPartConfidence,fixAnatomy,fixMaterial,depthSource},config){
   const thumb=document.createElement('canvas');thumb.width=96;thumb.height=96;
   const context=thumb.getContext('2d'),k=96/Math.max(w,h);
   context.drawImage(source,(96-w*k)*.5,(96-h*k)*.5,w*k,h*k);
-  const piece={when:new Date(),thumb:thumb.toDataURL(),w,h,source:await toBlob(source),mask,paint,depth,confidence,labels,partConfidence,partSource,config};
+  const piece={when:new Date(),thumb:thumb.toDataURL(),w,h,source:await toBlob(source),mask,paint,depth,confidence,labels,partConfidence,partSource,pointSource,points,rawLabels,rawPartConfidence,fixAnatomy,fixMaterial,depthSource,config};
   return transact('add',piece);
 }
 export async function decode(blob){

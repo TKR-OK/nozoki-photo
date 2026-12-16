@@ -1,20 +1,25 @@
+import {buildOverlap} from './overlap.mjs';
 // Continuous front shell. The colour at a grazing angle is a separate
 // prefiltered, foreground-only estimate; no back-plane or grey fill.
 const vertex = `#version 300 es
 layout(location=0) in vec3 rest;
 layout(location=1) in vec3 displacement;
 layout(location=2) in vec3 normal;
+layout(location=3) in float layerHeight;
 uniform vec2 size, scale, center, pan;
 uniform float thickness;
+uniform bool raised;
 uniform vec2 rot;
 out vec2 uv;
 out vec3 N;
 out float push;
 void main() {
   vec3 p = rest + displacement;
+  float height = raised ? layerHeight : 0.;
+  p.z += height;
   float index = float(gl_VertexID);
   uv = (vec2(mod(index,size.x),floor(index/size.x))+.5)/size;
-  push = dot(vec2(displacement.z*thickness,-displacement.x),rot);
+  push = dot(vec2((displacement.z+height)*thickness,-displacement.x),rot);
   p.xy -= (size-1.)*.5;
   p.z *= thickness;
   float rx = dot(p.xz,rot);
@@ -28,9 +33,10 @@ in vec2 uv;
 in vec3 N;
 in float push;
 uniform float density;
-uniform sampler2D original, estimate, materialMap;
+uniform sampler2D original, estimate, materialMap, anatomyMap;
 uniform vec2 rot;
-uniform bool clay, tint;
+uniform bool clay;
+uniform int tint;
 out vec4 result;
 void main() {
   vec3 n = normalize(N);
@@ -55,8 +61,8 @@ void main() {
   if(clay){
     lit = vec3(.66,.65,.88)*(.76+.39*wrap)+vec3(.15,.14,.19)*rim;
   }
-  vec4 mat=texture(materialMap,uv);
-  if(tint)lit=mix(lit, (0.92+0.12*wrap)*mat.rgb, mat.a*.86);
+  vec4 mat=tint==2 ? texture(anatomyMap,uv) : texture(materialMap,uv);
+  if(tint!=0)lit=mix(lit, (0.92+0.12*wrap)*mat.rgb, mat.a*.86);
   result=vec4(lit,1.);
 }`;
 
@@ -143,14 +149,15 @@ export function renderer(canvas){
   if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
   gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
   const loc=s=>gl.getUniformLocation(program,s);
-  const density=loc("density"), tint=loc("tint");
+  const density=loc("density"), tint=loc("tint"), raised=loc("raised");
   const [size,scale,center,pan,rot,thick,clay]=['size','scale','center','pan','rot','thickness','clay'].map(loc);
   const buffers=[0,1,2].map(i=>{
     const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.enableVertexAttribArray(i);
     gl.vertexAttribPointer(i,3,gl.FLOAT,false,0,0);return b;
   });
-  const index=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
-  const maps=['original','estimate','materialMap'].map((name,i)=>{
+  const index=gl.createBuffer(),patchIndex=gl.createBuffer(),patchLift=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,patchLift);gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,1,gl.FLOAT,false,0,0);
+  const maps=['original','estimate','materialMap','anatomyMap'].map((name,i)=>{
     const texture=gl.createTexture();gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,texture);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
@@ -158,11 +165,32 @@ export function renderer(canvas){
     gl.uniform1i(loc(name),i);
     return texture;
   });
-  let shape, source, camera;
+  let shape, source, camera, patch;
   function upload(data){
     const next=field(data);
     if(!next.indices.length)throw Error('輪郭が小さすぎます。被写体を広く塗ってください。');
     shape=next;source=data;
+    patch=buildOverlap({...data,depth:data.strength>0?data.depth:undefined,enabled:data.overlap,indices:shape.indices});
+    data.overlapFaces=patch.indices.length/3;
+    if(patch.indices.length){
+      // A raised patch occupies exactly these original faces. Do not
+      // double-project the same texels on an invented layer behind it.
+      const keep=[];let t=0;
+      for(let j=0;j<shape.indices.length;j+=3){
+        const a=shape.indices[j],b=shape.indices[j+1],c=shape.indices[j+2];
+        if(t<patch.indices.length&&a===patch.indices[t]&&b===patch.indices[t+1]&&c===patch.indices[t+2])t+=3;
+        else keep.push(a,b,c);
+      }
+      shape.indices=Uint32Array.from(keep);
+    }
+    if(patch.count){
+      for(let i=0;i<data.z.length;i++)shape.zMax=Math.max(shape.zMax,data.z[i]+patch.lift[i]);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,patchLift);
+    gl.bufferData(gl.ARRAY_BUFFER,patch.lift,gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,patchIndex);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,patch.indices,gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
     gl.uniform2f(size,data.w,data.h);
     for(const [i,buffer] of buffers.entries()){
       gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
@@ -175,6 +203,8 @@ export function renderer(canvas){
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,data.w,data.h,0,gl.RGBA,gl.UNSIGNED_BYTE,shape.estimate);
     gl.activeTexture(gl.TEXTURE2);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,data.w,data.h,0,gl.RGBA,gl.UNSIGNED_BYTE,data.material.diagnostic);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,data.w,data.h,0,gl.RGBA,gl.UNSIGNED_BYTE,data.anatomyOverlay);
   }
   function draw(view){
     if(!shape)return;
@@ -191,26 +221,35 @@ export function renderer(canvas){
     camera={C,S,fit,cx,ox:W/2+view.x,oy:H/2+view.y,thickness:view.thickness};
     gl.uniform1f(density,fit*ratio);gl.uniform2f(scale,2*fit/W,-2*fit/H);gl.uniform2f(center,cx,0);
     gl.uniform2f(pan,2*view.x/W,-2*view.y/H);
-    gl.uniform2f(rot,C,S);gl.uniform1f(thick,view.thickness);gl.uniform1i(clay,view.clay?1:0);gl.uniform1i(tint,view.tint?1:0);
+    gl.uniform2f(rot,C,S);gl.uniform1f(thick,view.thickness);gl.uniform1i(clay,view.clay?1:0);gl.uniform1i(tint,view.tint||0);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.bindBuffer(gl.ARRAY_BUFFER,buffers[1]);gl.bufferSubData(gl.ARRAY_BUFFER,0,source.elastic.offset);
+    gl.uniform1i(raised,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
     gl.drawElements(gl.TRIANGLES,shape.indices.length,gl.UNSIGNED_INT,0);
+    // Only positively supported foreground patches are drawn, with
+    // zero-height welds. Each uses the same dynamic displacement field.
+    if(patch.indices.length){
+      gl.uniform1i(raised,1);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,patchIndex);
+      gl.drawElements(gl.TRIANGLES,patch.indices.length,gl.UNSIGNED_INT,0);
+    }
   }
   // Ray/triangle hit testing matches the exact deformed orthographic surface.
   function hit(x,y){
     if(!camera)return null;
     const {w,h,elastic:{offset}}=source, {C,S,fit,cx,ox,oy,thickness}=camera;
     const tx=(x-ox)/fit+cx,ty=(y-oy)/fit;
-    const {positions:P,indices:I}=shape;
+    const {positions:P}=shape;
     let front=-Infinity,result=null;
-    const project=i=>{
-      const j=3*i,a=P[j]+offset[j]-(w-1)/2,b=(P[j+2]+offset[j+2])*thickness;
+    const project=(i,add)=>{
+      const j=3*i,a=P[j]+offset[j]-(w-1)/2,b=(P[j+2]+offset[j+2]+(add?patch.lift[i]:0))*thickness;
       return [C*a+S*b,P[j+1]+offset[j+1]-(h-1)/2,C*b-S*a];
     };
+    for(let layer=0;layer<2;layer++){
+    const I=layer?patch.indices:shape.indices;
     for(let i=0;i<I.length;i+=3){
       const a=I[i],b=I[i+1],c=I[i+2];
       if(Math.abs(P[a*3+1]-ty-(h-1)/2)>Math.max(w,h)*.22+2)continue;
-      const A=project(a),B=project(b),D=project(c);
+      const A=project(a,layer),B=project(b,layer),D=project(c,layer);
       const ux=B[0]-A[0],uy=B[1]-A[1],vx=D[0]-A[0],vy=D[1]-A[1];
       const den=ux*vy-uy*vx,dx=tx-A[0],dy=ty-A[1];
       if(Math.abs(den)<1e-7)continue;
@@ -221,6 +260,7 @@ export function renderer(canvas){
         const at=k=>{const get=i=>k?Math.floor(i/w):i%w;return get(a)*(1-u-v)+get(b)*u+get(c)*v;};
         front=f;result={x:at(0),y:at(1),fit,C,S};
       }
+    }
     }
     return result;
   }

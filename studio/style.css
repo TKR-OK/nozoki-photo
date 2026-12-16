@@ -111,3 +111,8 @@ dialog::backdrop{background:#20203b50}
 #advanced{margin-top:12px;padding:10px 12px;background:#f8f7fc;border-radius:10px;font-size:12px}
 #advanced summary{cursor:pointer;font-weight:600}
 #advanced .row{font-size:13px}
+
+#partViewKind,#partSelect,#partKind{font:inherit;font-size:13px;min-height:40px;max-width:58%;background:#fff;color:var(--ink);border:1px solid var(--edge);padding:7px 8px;border-radius:9px}
+#partViewKindRow{margin:3px 0 8px}
+#partActions{margin:0 0 8px}
+#partActions button{font-size:12px}
