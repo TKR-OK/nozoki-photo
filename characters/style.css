@@ -1,0 +1,56 @@
+*{box-sizing:border-box}
+:root{font:15px -apple-system,BlinkMacSystemFont,"Noto Sans JP",sans-serif;color:#eaf1f9;background:#101722;color-scheme:dark}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;align-items:center;gap:12px;padding:10px max(14px,2vw);height:63px;flex:none;border-bottom:1px solid #263345}
+a{color:#a6e6de;text-decoration:none}
+a:hover{color:#e1fffb;text-decoration:underline}
+.back{font-size:13px;white-space:nowrap}
+.brand{white-space:nowrap;font-size:19px;letter-spacing:-.25px;font-weight:650;margin:auto;display:flex;align-items:center;gap:7px;color:#f3f9fc}
+.brand span{font-size:28px;color:#86e5d3}
+.brand small{font:600 10px ui-monospace,monospace;letter-spacing:2px;color:#94a9bc}
+.header-actions,.view-tools{display:flex;gap:6px;white-space:nowrap}
+button,select{min-height:42px;padding:7px 12px;font:inherit;font-size:13px;font-weight:600;border-radius:10px;border:1px solid #3a4b60;color:inherit;background:#243143;touch-action:manipulation;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #87e5d0;outline-offset:2px}
+button:hover:not(:disabled){filter:brightness(1.15)}
+button:disabled,select:disabled{opacity:.42;cursor:default}
+button.primary{background:#b5eee1;color:#102b2e;border-color:#b5eee1}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(296px,330px);gap:12px;padding:12px}
+#viewport{min-height:0;min-width:0;position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 39%,#2a3a52,#182437 70%);border:1px solid #30405a;border-radius:17px}
+#characterCanvas{position:absolute;inset:0;touch-action:none;user-select:none}
+#characterCanvas canvas{display:block;width:100%;height:100%;touch-action:none}
+.hud{position:absolute;left:14px;top:14px;pointer-events:none;display:grid;gap:3px}
+.hud small{font:600 10px ui-monospace,monospace;letter-spacing:1.2px;color:#a8bed4}
+.view-tools{position:absolute;bottom:34px;left:50%;transform:translateX(-50%);background:#162032ad;border:1px solid #41516b;border-radius:12px;padding:4px}
+.view-tools button{min-width:54px;min-height:35px;padding:3px 7px}
+.view-help{position:absolute;bottom:9px;left:0;right:0;text-align:center;color:#b7c4d1;font-size:11px;pointer-events:none}
+aside{overflow-y:auto;overscroll-behavior:contain;border:1px solid #28374b;border-radius:17px;padding:16px;background:#1a2533}
+.section-title{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:17px;margin:0;font-weight:700}
+#characterSummary,#characterStatus,p,#animationHelp{font-size:12px;line-height:1.65;color:#adc0d4}
+#characterStatus{min-height:19px;margin-top:7px;color:#c5e0e4}
+#characterSummary{margin:6px 0 13px}
+.morph,.settings{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 10px}
+.morph{padding:8px 0;border-top:1px solid #2e4154}
+.morph label,.settings label{font-size:13px}
+.morph output{font:600 12px ui-monospace,monospace;color:#b6eee1}
+.morph input{grid-column:1/-1;width:100%;margin:0;accent-color:#91f0da;min-height:32px}
+.settings{margin:12px 0;border-top:1px solid #384b60;padding:10px 0 0}
+.settings input{width:22px;height:22px;accent-color:#91f0da}
+.settings select{max-width:145px}
+#animationHelp{grid-column:1/-1}
+#characterSave{width:100%}
+details{border-top:1px solid #34495d;padding:10px 0;margin-top:8px}
+summary{font-size:13px;cursor:pointer}
+p.privacy{margin:0}
+@media(max-width:800px) and (orientation:portrait){
+ main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(220px,1fr) min(39vh,385px);padding:7px;gap:7px}
+ aside{padding:12px 15px}header{padding:5px 9px;height:52px}.brand small{display:none}
+}
+@media(max-width:650px){.brand{display:none}.back{margin-right:auto}main{padding:6px;gap:6px}.view-help{font-size:10px}}
+@media(max-height:540px) and (orientation:landscape){header{height:47px}main{grid-template-columns:minmax(0,1fr) 255px}}
+
+
+#characterPresets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:9px 0 12px}
+#characterPresets button{padding:4px;min-height:33px;font-size:12px}
+#characterPresets button[aria-pressed=true]{border-color:#97dbcf;color:#b8f5e5;background:#274449}

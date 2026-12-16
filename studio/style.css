@@ -147,3 +147,5 @@ dialog::backdrop{background:#20203b50}
 
 #fitFraming{min-height:38px;font:inherit;padding:5px 8px;border:1px solid var(--edge);border-radius:9px;background:#fff;color:var(--ink)}
 #framingRow{margin:8px 0;font-size:13px}
+
+#characterOpen{display:inline-flex;align-items:center;color:#3c4cb5;background:#eef2ff;border:1px solid #dce2ff;border-radius:8px;padding:4px 9px;min-height:36px;font-size:12px;margin:0 0 8px}

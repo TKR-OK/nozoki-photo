@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob: data:; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#111926">
+  <title>キャラクタースタジオ | Nozomi photo</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <a href="../" class="back" aria-label="写真の立体に戻る">‹ 写真の立体</a>
+  <div class="brand"><span aria-hidden="true">◇</span> Nozomi <small>CHARACTER STUDIO</small></div>
+  <div class="header-actions">
+    <button id="characterSample">サンプル</button>
+    <button id="characterOpenFile" class="primary">＋ GLBを開く</button>
+    <input type="file" id="characterFile" accept=".glb,model/gltf-binary" hidden>
+  </div>
+</header>
+<main>
+  <section id="viewport" aria-label="キャラクターの3D表示">
+    <div id="characterCanvas"></div>
+    <div class="hud"><strong id="characterTitle">キャラクター</strong><small id="characterKind">GLB / 端末内表示</small></div>
+    <div class="view-tools" aria-label="視点"><button id="characterFront">正面</button><button id="characterSide">横</button><button id="characterBack">背面</button></div>
+    <div class="view-help">1本指で回転　2本指で拡大・移動</div>
+  </section>
+  <aside>
+    <div class="section-title"><h1>キャラクター調整</h1><button id="characterReset">初期値</button></div>
+    <div id="characterSummary" role="status">準備中…</div>
+    <div id="characterPresets" aria-label="サンプルの体型" hidden>
+      <button data-character-preset="base" aria-pressed="true">基準</button><button data-character-preset="strong" aria-pressed="false">がっしり</button><button data-character-preset="lean" aria-pressed="false">すっきり</button>
+    </div>
+    <div id="characterMorphs" aria-label="体型の調整"></div>
+    <div class="settings">
+      <label for="characterWire">ワイヤーで見る</label><input id="characterWire" type="checkbox">
+      <label for="characterAnimation">登録済みの動き</label><select id="characterAnimation"></select>
+      <div id="animationHelp">動きが入っていないファイルも表示できます。</div>
+    </div>
+    <button id="characterSave" class="primary" disabled>調整したGLBを保存</button>
+    <div id="characterStatus" aria-live="polite"></div>
+    <details id="pcHelp"><summary>PCで作ったモデルを使う</summary>
+      <p>Blenderで服や形を作り、形状キーとボーンを含むGLBに書き出します。iPadの「ファイル」に移して開いてください。写真からこのモデルが自動で作られるわけではありません。</p>
+      <p><a href="https://github.com/TKR-OK/nozoki-photo/tree/main/pc" target="_blank" rel="noopener">PC側の手順書 ↗</a>　<a href="../pc/export-character.py" download>書き出しスクリプト</a></p>
+    </details>
+    <p class="privacy">読み込んだGLBは端末の外に送りません。保存したGLBは「ファイル」からもう一度開けます。</p>
+    <p><a href="https://github.com/TKR-OK/nozoki-photo/blob/main/characters/FIELD-SUIT-LICENSE.md" target="_blank" rel="noopener">モデル・ライセンス ↗</a></p>
+  </aside>
+</main>
+<script type="module" src="./viewer.mjs"></script>
+</body>
+</html>

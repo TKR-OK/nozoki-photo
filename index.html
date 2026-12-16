@@ -11,7 +11,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.5</small></div>
+  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.6</small></div>
   <button class="primary" id="open"><span class="plus">＋</span> 画像を開く</button>
   <input type="file" accept="image/*" hidden id="file">
   <button id="more" aria-label="メニュー" aria-expanded="false">•••</button>
@@ -24,6 +24,7 @@
     <button id="fullSampleMenu">全身サンプル REN</button>
     <button id="figureSampleMenu">人型サンプル AOI</button>
     <button id="upperSampleMenu">上半身サンプル AOI</button>
+    <a href="./characters/" target="_blank" rel="noopener">キャラクター3Dを開く ↗</a>
     <button id="sphere">半球で試す</button>
     <a href="legacy.html" target="_blank" rel="noopener">旧版 v0.14.1 を開く ↗</a>
   </nav>
@@ -46,6 +47,7 @@
         <div class="seg" role="group" aria-label="立体の作り方"><button id="fromFigure" aria-pressed="false">人型メッシュ</button><button id="fromPixels" aria-pressed="true">画像の立体</button></div>
         <div class="pair"><button class="tinted" id="figureStart">人型を手で合わせる</button><button id="figureSample">人型サンプル</button></div>
         <p class="note" id="figureInfo">関節と輪郭を使い、人型の型に画像を合わせます。</p>
+        <a id="characterOpen" href="./characters/" target="_blank" rel="noopener">PCで作ったキャラクター3Dを開く ↗</a>
         <details id="figureOptions">
           <summary>人型の調整</summary>
           <div class="row"><label for="figurePreset">プロポーション</label><select id="figurePreset"><option value="balanced">実写・標準</option><option value="athletic">実写・しっかり</option><option value="feminine">CG・フィギュア風</option><option value="stylized">CG・イラスト風</option></select></div>
