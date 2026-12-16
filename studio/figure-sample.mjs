@@ -84,3 +84,19 @@ export function figureSample(){
  g.fillStyle='#e4daa4';g.font='600 10px monospace';g.fillText('AOI · 12',408,442);
  return c;
 }
+
+// Intentionally cropped source: hips and all lower limbs are outside the
+// image. Reference annotations are retained only where the crop contains them.
+const crop={x:152,y:0,w:456,h:335};
+export function upperFigureSample(){
+ const c=document.createElement('canvas');c.width=crop.w;c.height=crop.h;
+ c.getContext('2d').drawImage(figureSample(),crop.x,crop.y,crop.w,crop.h,0,0,c.width,c.height);
+ return c;
+}
+export function upperFigurePoints(w,h){
+ return anchors.map(([u,v])=>{
+  const x=(u-crop.x)/crop.w*(w-1),y=(v-crop.y)/crop.h*(h-1);
+  const visible=+(u>=crop.x&&v>=crop.y&&u<crop.x+crop.w&&v<crop.y+crop.h);
+  return {x,y,z:0,visibility:visible,presence:visible};
+ });
+}

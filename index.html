@@ -11,7 +11,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.4</small></div>
+  <div class="brand"><svg viewBox="0 0 38 38" fill="none" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><ellipse cx="19" cy="19" rx="16" ry="15.5"/><ellipse cx="16" cy="19" rx="10" ry="15.5" transform="rotate(25 16 19)"/><path d="M5 27Q18 23 25 4"/></svg><b>Nozomi<span> photo</span></b><small>1.5</small></div>
   <button class="primary" id="open"><span class="plus">＋</span> 画像を開く</button>
   <input type="file" accept="image/*" hidden id="file">
   <button id="more" aria-label="メニュー" aria-expanded="false">•••</button>
@@ -23,6 +23,7 @@
     <button id="sample">MIRA サンプル</button>
     <button id="fullSampleMenu">全身サンプル REN</button>
     <button id="figureSampleMenu">人型サンプル AOI</button>
+    <button id="upperSampleMenu">上半身サンプル AOI</button>
     <button id="sphere">半球で試す</button>
     <a href="legacy.html" target="_blank" rel="noopener">旧版 v0.14.1 を開く ↗</a>
   </nav>
@@ -50,7 +51,7 @@
           <div class="row"><label for="figurePreset">プロポーション</label><select id="figurePreset"><option value="balanced">実写・標準</option><option value="athletic">実写・しっかり</option><option value="feminine">CG・フィギュア風</option><option value="stylized">CG・イラスト風</option></select></div>
           <div class="row"><label for="figureWire">ワイヤーを表示</label><input type="checkbox" role="switch" id="figureWire"></div>
           <div class="pair"><button id="figureAdjust">関節点を直す</button><button id="figureReset">比率を標準値に</button></div>
-          <button id="figureFit">AIで直接合わせる</button>
+          <div class="pair"><button id="figureFit">AIで直接合わせる</button><button id="upperSample">上半身サンプル</button></div>
           <div class="figure-grid">
             <label for="figShoulders">肩幅</label><input type="range" id="figShoulders" min="74" max="128" value="100"><output id="figShouldersVal">100%</output>
             <label for="figWaist">胴の幅</label><input type="range" id="figWaist" min="74" max="128" value="100"><output id="figWaistVal">100%</output>
@@ -120,6 +121,7 @@
       <div id="fitSteps" aria-label="手順"><span>1　型と配置</span><span>2　ボーン</span><span>3　確認</span></div>
       <p class="note" id="fitInfo"></p>
       <div id="fitPlacement">
+        <div class="row" id="framingRow"><label for="fitFraming">画像に写る範囲</label><select id="fitFraming"><option value="auto">自動</option><option value="full">全身</option><option value="upper">上半身</option></select></div>
         <div id="fitPresets" aria-label="人型の型"></div>
         <div class="figure-grid">
           <label for="fitScale">大きさ</label><input id="fitScale" type="range" min="55" max="150" value="100"><output id="fitScaleOut"></output>

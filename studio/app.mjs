@@ -15,7 +15,8 @@ import {fitFigure} from './figure.mjs';
 import {fitTexture} from './figure-projection.mjs';
 import {figureEditor} from './figure-edit.mjs';
 import {figureFlow} from './figure-flow.mjs';
-import {figureSample,figurePoints} from './figure-sample.mjs';
+import {detectFraming} from './framing.mjs';
+import {figureSample,figurePoints,upperFigureSample,upperFigurePoints} from './figure-sample.mjs';
 import * as demonstration from './full-sample.mjs';
 import {entries,savePiece,transact,toBlob,decode,sphere} from './local.mjs';
 const $=id=>document.getElementById(id), canvas=$('scene');
@@ -50,11 +51,12 @@ for(const id of ['height','soft','depth','size','opacity']){
   slider(id);$(id).addEventListener('input',()=>slider(id));
 }
 const figFields={figShoulders:'shoulders',figWaist:'waist',figHips:'hips',figLimbs:'limbs',figHead:'head'};
-const figureDefaults=(preset='balanced')=>({enabled:false,preset,offsets:{}});
+const figureDefaults=(preset='balanced')=>({enabled:false,preset,offsets:{},framing:'auto'});
 function fit(data,override,modelDepth){
   const points=override??data.figurePoints??data.points;
-  const {preset='balanced',offsets={},placement}=data.figureSetup??{};
-  return fitFigure({...data,normalized:false,points,preset,offsets,placement,pointsInImage:true,depth:modelDepth});
+  const {preset='balanced',offsets={},placement,framing='auto'}=data.figureSetup??{};
+  const mode=framing==='auto'&&detectFraming({...data,points})==='upper'?'upper':framing;
+  return fitFigure({...data,normalized:false,points,preset,offsets,placement,framing:mode,pointsInImage:true,depth:modelDepth});
 }
 function showFigure(data){
   const setup=data.figureSetup??figureDefaults(),active=!!data.figure;
@@ -64,7 +66,7 @@ function showFigure(data){
   if(!active)camera.wire=false;
   else camera.wire=$('figureWire').checked;
   $('figureInfo').textContent=active
-    ?'人型の頂点を合わせました（'+data.figure.positions.length/3+'頂点）。'+(data.pointSource==='preset'&&!data.figurePoints?'サンプルの関節を使用。':'写真にない面は質感を補いません。')+(setup.placement?' 左右 '+Math.round(setup.placement.yaw)+'° / 上下 '+Math.round(setup.placement.pitch)+'°。':'')
+    ? (data.figure.framing==='upper'?'上半身':'人型')+'の頂点を合わせました（'+data.figure.positions.length/3+'頂点）。'+(data.pointSource==='preset'&&!data.figurePoints?'サンプルの関節を使用。':'写真にない面は質感を補いません。')+(setup.placement?' 左右 '+Math.round(setup.placement.yaw)+'° / 上下 '+Math.round(setup.placement.pitch)+'°。':'')
     :setup.enabled?'この画像では無理に人型を使わず、元の立体を表示中です。':'関節と輪郭を使い、人型の型に画像を合わせます。';
 }
 function showParts(data){
@@ -191,6 +193,9 @@ function create(source,title,saved){
   }else if(title==='AOI · 12'){
     annotations={points:figurePoints(w,h),pointSource:'preset',figureSetup:{...figureDefaults('feminine'),enabled:true}};
     $('figureOptions').open=true;
+  }else if(title==='AOI · 上半身'){
+    annotations={points:upperFigurePoints(w,h),pointSource:'preset',figureSetup:{...figureDefaults('feminine'),enabled:true,framing:'upper'}};
+    $('figureOptions').open=true;
   }else if(title==='全身サンプル'){
     annotations={...demonstration.demoLabels?.(w,h,mask),...demonstration.demoDepth?.(w,h,mask),points:demonstration.demoPoints(w,h),pointSource:'preset',partSource:'preset',depthSource:'preset'};
   }
@@ -254,7 +259,7 @@ $('folds').onchange=$('shadow').onchange=$('overlap').onchange=()=>{
 };
 function configureFigure(setup){
   construct({...work,figureSetup:setup});dirty=true;
-  if(setup.enabled&&!work.figure)notice('この形では人型を合わせられません。全身が見える画像か、関節点の修正をお試しください。',6000);
+  if(setup.enabled&&!work.figure)notice('この形では人型を合わせられません。「人型を手で合わせる」で、写っている範囲と関節点を調整してください。',6000);
   return !!work.figure;
 }
 function useFigure(){
@@ -375,7 +380,7 @@ function editing(type){
 }
 $('outline').onclick=()=>editing('mask');
 $('partFix').onclick=()=>editing('parts');
-$('figureAdjust').onclick=()=>editing('figure');
+$('figureAdjust').onclick=()=>work.figure?.framing==='upper'?startFit():editing('figure');
 $('material').onclick=()=>editing('paint');
 $('auto').onclick=()=>editor.replace(estimateMask(work));
 $('cancel').onclick=()=>editing(null);
@@ -410,7 +415,7 @@ async function infer(kind){
       if(!aligned){
         if(points?.length)work.figureDraft=points;
         $('figureOptions').open=true;
-        throw Error('姿勢や輪郭を人型の型に合わせられませんでした。全身が正面に近い画像か、関節点の修正をお試しください。');
+        throw Error('姿勢や輪郭を人型の型に合わせられませんでした。「人型を手で合わせる」で、写っている範囲と関節点を調整してください。');
       }
       construct({...work,points,pointSource:'ai',figurePoints:undefined,figureDraft:undefined,figureSetup:setup});
       dirty=true;$('figureOptions').open=true;
@@ -468,6 +473,7 @@ $('sample').onclick=()=>replace(()=>create(sample(),'MIRA · 07'));
 $('fullSampleMenu').onclick=$('fullSample').onclick=()=>replace(()=>create(demonstration.fullSample(),'全身サンプル'));
 $('sphere').onclick=()=>replace(()=>create(sphere(),'半球'));
 $('figureSample').onclick=$('figureSampleMenu').onclick=()=>replace(()=>create(figureSample(),'AOI · 12'));
+$('upperSample').onclick=$('upperSampleMenu').onclick=()=>replace(()=>create(upperFigureSample(),'AOI · 上半身'));
 $('save').onclick=async()=>{
   try{
     const item=work;

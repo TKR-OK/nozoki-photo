@@ -1,3 +1,4 @@
+import {sculpt} from './geometry.mjs';
 // Canonical welded front shells. Single image fitting gives a shape prior,
 // not measured anatomy or a reconstruction of the unseen side.
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -135,7 +136,7 @@ function fitPoints(points,w,h,normalized){
   return {world,body,width};
 }
 
-export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',offsets={},placement={},pointsInImage=false,normalized=true}){
+function fitFullFigure({w,h,mask,points,depth,confidence,preset='balanced',offsets={},placement={},pointsInImage=false,normalized=true}){
   const n=w*h;
   if(!Number.isInteger(w)||!Number.isInteger(h)||w<16||h<16||mask?.length!==n)return null;
   const fit=fitPoints(points,w,h,normalized);if(!fit)return null;
@@ -261,6 +262,152 @@ export function fitFigure({w,h,mask,points,depth,confidence,preset='balanced',of
   }
   const coverage=inside/verts.length, folded=bad/(indices.length/3);
   if(originalInside/verts.length<.72||coverage<.32||folded>.115)return null;
-  return {positions,uv,indices:indices.slice(),wireIndices:wireIndices.slice(),status:'fitted',coverage,folded,quality,preset,
+  return {positions,uv,indices:indices.slice(),wireIndices:wireIndices.slice(),status:'fitted',coverage,folded,quality,preset,framing:'full',
     guides:Object.entries(world).map(([key,p])=>{const [x,y]=place(...p);return {key,x,y};})};
+}
+
+function visiblePoint({points,w,h,normalized=true},i){
+  let p=points?.[i];
+  if(ArrayBuffer.isView(points))p={x:points[4*i],y:points[4*i+1],visibility:points[4*i+3]};
+  if(!p)return null;
+  const x=(p.x??p[0])*(normalized?w-1:1),y=(p.y??p[1])*(normalized?h-1:1);
+  return Number.isFinite(x)&&Number.isFinite(y)&&x>=0&&y>=0&&x<w&&y<h&&
+    Math.min(p.visibility??p[3]??1,p.presence??1)>=.32?[x,y]:null;
+}
+export function inspectFigureSupport(options){
+  const get=i=>visiblePoint(options,i), a=get(11),b=get(12);
+  const e1=get(2),e2=get(5),head=get(0)??(e1&&e2?mix(e1,e2):null);
+  const upper=Boolean(head&&(a||b));
+  // Reject pathological poses rather than reinterpreting them as portraits.
+  const lower=[23,24,25,26,27,28].filter(i=>get(i)).length;
+  return {upper,lower,shoulders:Number(Boolean(a))+Number(Boolean(b)),head:Boolean(head)};
+}
+export function fitFigure(options){
+  const mode=options.framing??'auto';
+  if(mode!=='upper'){
+    const full=fitFullFigure(options);
+    if(full||mode==='full')return full;
+  }
+  const support=inspectFigureSupport(options);
+  if(!support.upper||(mode==='auto'&&support.lower>=4))return null;
+  return fitUpper(options);
+}
+function fitUpper(options){
+  const {w,h,mask,depth,confidence,placement={},offsets={},pointsInImage=false}=options,n=w*h;
+  if(!Number.isInteger(w)||!Number.isInteger(h)||w<16||h<16||mask?.length!==n)return null;
+  const preset=figurePresets.includes(options.preset)?options.preset:'balanced';
+  const get=i=>visiblePoint(options,i),s1=get(11),s2=get(12),eye1=get(2),eye2=get(5);
+  const head=get(0)??mix(eye1,eye2);
+  const measured=s1&&s2?mix(s1,s2):s1??s2, dy=measured[1]-head[1];
+  if(dy<Math.max(3,h*.028)||dy>h*.60)return null;
+  const observedSpan=s1&&s2?dist(s1,s2):0;
+  // In oblique crops the projected shoulders can coincide; in tight
+  // framing they can reach both image edges. Keep the actual mask as the
+  // hard boundary and use a conservative section width in either case.
+  const inferredSpan=clamp(Math.max(2*Math.abs(measured[0]-head[0]),dy*1.05),dy*.9,dy*2.9);
+  const shoulderSpan=clamp(observedSpan>=Math.max(4,dy*.35)?observedSpan:inferredSpan,4,w*.95);
+  // With a single visible shoulder it remains on its observed side. The
+  // center is a geometry prior, not a generated shoulder or appended limb.
+  const body=s1&&s2?measured:mix([head[0],measured[1]],measured,.23);
+  const hips=[get(23),get(24)].filter(Boolean);
+  const end=hips.length?Math.min(h-1,Math.max(measured[1]+dy*.7,hips.reduce((s,p)=>s+p[1],0)/hips.length)):h-1;
+  const maxX=shoulderSpan*1.35+dy*1.05;
+  const allowed=(x,y)=>y<=end&&Math.abs(x-body[0])<=maxX&&mask[y*w+x]>=128;
+  let seed=-1,near=Infinity;
+  for(let y=0;y<=Math.min(h-1,Math.ceil(head[1]+dy*.4));y++)for(let x=0;x<w;x++)if(allowed(x,y)){
+    const d=Math.hypot(x-head[0],y-head[1]);
+    if(d<near){near=d;seed=y*w+x;}
+  }
+  if(seed<0||near>dy*.62)return null;
+  const selection=new Uint8Array(n),queue=[seed];selection[seed]=255;
+  for(let cursor=0;cursor<queue.length;cursor++){
+    const i=queue[cursor],x=i%w,y=(i/w)|0;
+    for(const [nx,ny] of [[x-1,y],[x+1,y],[x,y-1],[x,y+1]]){
+      const j=ny*w+nx;
+      if(nx>=0&&nx<w&&ny>=0&&ny<h&&!selection[j]&&allowed(nx,ny)){selection[j]=255;queue.push(j);}
+    }
+  }
+  const around=(p,r)=>queue.some(i=>Math.hypot(i%w-p[0],(i/w|0)-p[1])<=r);
+  if(queue.length<Math.max(34,n*.019)||!around(measured,Math.max(3,dy*.32)))return null;
+  const {z:silhouette}=sculpt({w,h,mask:selection,depth,confidence});
+  const values=priors[preset], scale=clamp(placement.scale??1,.55,1.5);
+  // Corrected landmarks already include screen placement. Cross-sections
+  // still turn in depth even when the original guide points are locked.
+  const yaw=clamp(placement.yaw??0,-50,50)*Math.PI/180,pitch=clamp(placement.pitch??0,-30,30)*Math.PI/180;
+  const roll=pointsInImage?0:clamp(placement.roll??0,-35,35)*Math.PI/180;
+  const screenScale=pointsInImage?1:scale, shx=pointsInImage?0:placement.x??0,shy=pointsInImage?0:placement.y??0;
+  const height=clamp(offsets.depth??1,.5,1.6), headGain=clamp(offsets.head??1,.7,1.3);
+  const shouldersGain=clamp(offsets.shoulders??1,.7,1.3);
+  const id=new Int32Array(n).fill(-1),positions=[],uv=[],quality=[],indices=[];
+  const put=(a,b,c)=>{if(a>=0&&b>=0&&c>=0)indices.push(a,b,c);};
+  // A connected visible shell with a genuine elliptical front section: head,
+  // narrower neck, then broader torso. The silhouette/arm observation remains
+  // the hard spatial support, independent of all preset widths.
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=y*w+x;
+    if(!selection[i])continue;
+    const t=(y-head[1])/dy;
+    const neck=clamp((t-.31)/.47,0,1), bodyWeight=clamp((t-.66)/.48,0,1);
+    const smooth=v=>v*v*(3-2*v);
+    const radius=lerp(lerp(dy*values[0]/19*headGain,dy*values[1]/24,smooth(neck)),shoulderSpan*values[2]/28*shouldersGain,smooth(bodyWeight));
+    const cx=lerp(head[0],body[0],smooth(clamp(t,0,1)));
+    const dx=x-cx;
+    const fittedDepth=.79*Math.sqrt(Math.max(0,radius*radius-dx*dx));
+    const s=silhouette[i], taper=s/(s+2.5);
+    let z=lerp(s,fittedDepth,.61*taper)*height;
+    if(!s)z=0;
+    const reliefTilt=(z*(Math.cos(yaw)*Math.cos(pitch)-1)-dx*Math.sin(yaw)*Math.cos(pitch)*.29+
+      clamp((y-head[1])*.11,-dy*.25,dy*.34)*Math.sin(pitch))*taper;
+    const u=(x-body[0])*screenScale,v=(y-body[1])*screenScale;
+    const sx=body[0]+u*Math.cos(roll)-v*Math.sin(roll)+shx;
+    const sy=body[1]+u*Math.sin(roll)+v*Math.cos(roll)+shy;
+    id[i]=positions.length/3;
+    positions.push(sx,sy,Math.max(0,z+reliefTilt)*screenScale);
+    uv.push(clamp(sx,0,w-1),clamp(sy,0,h-1));
+    const tx=Math.round(sx),ty=Math.round(sy);
+    quality.push(tx>=0&&tx<w&&ty>=0&&ty<h&&mask[ty*w+tx]>=128?1:0);
+  }
+  for(let y=0;y<h-1;y++)for(let x=0;x<w-1;x++){
+    const g=y*w+x,a=id[g],b=id[g+1],c=id[g+w],d=id[g+w+1];
+    if(a>=0&&d>=0){put(a,b,d);put(a,d,c);}else{put(a,b,c);put(c,b,d);}
+  }
+  if(indices.length<45)return null;
+  // Only the component actually joined by triangles (not stray one-pixel
+  // connections) counts; vertex compaction happens once for this crop.
+  const neighbors=Array.from({length:positions.length/3},()=>[]);
+  for(let t=0;t<indices.length;t+=3){
+    const [a,b,c]=indices.slice(t,t+3);
+    neighbors[a].push(b,c);neighbors[b].push(a,c);neighbors[c].push(a,b);
+  }
+  let start=id[seed];
+  if(!neighbors[start]?.length)start=indices[0];
+  const visited=new Uint8Array(neighbors.length),joined=[start];visited[start]=1;
+  for(let i=0;i<joined.length;i++)for(const j of neighbors[joined[i]])
+    if(!visited[j]){visited[j]=1;joined.push(j);}
+  if(joined.length<queue.length*.60)return null;
+  const mapped=new Int32Array(neighbors.length).fill(-1);
+  joined.forEach((i,j)=>mapped[i]=j);
+  const tri=[],lines=new Map(),edge=(a,b)=>{
+    const k=Math.min(a,b)*joined.length+Math.max(a,b),prior=lines.get(k);
+    if(prior)prior[2]++;
+    else lines.set(k,[a,b,1]);
+  };
+  for(let t=0;t<indices.length;t+=3){
+    const [a,b,c]=indices.slice(t,t+3).map(i=>mapped[i]);
+    if(a<0)continue;tri.push(a,b,c);edge(a,b);edge(b,c);edge(c,a);
+  }
+  const positionsOut=Float32Array.from(joined.flatMap(i=>positions.slice(3*i,3*i+3)));
+  for(const [a,b,n] of lines.values())if(n===1){positionsOut[3*a+2]=0;positionsOut[3*b+2]=0;}
+  const q=Float32Array.from(joined,i=>quality[i]),coverage=q.reduce((a,b)=>a+b,0)/q.length;
+  if(coverage<.32)return null;
+  const gridStep=Math.max(3,Math.round(Math.max(w,h)/48));
+  const wires=[...lines.values()].flatMap(([a,b,n])=>{
+    if(n===1)return [a,b];
+    const ai=joined[a]*2,bi=joined[b]*2,ax=uv[ai],ay=uv[ai+1],bx=uv[bi],by=uv[bi+1];
+    return (Math.abs(ax-bx)<.04&&Math.round(ax)%gridStep===0)||(Math.abs(ay-by)<.04&&Math.round(ay)%gridStep===0)?[a,b]:[];
+  });
+  return {positions:positionsOut,uv:Float32Array.from(joined.flatMap(i=>uv.slice(2*i,2*i+2))),
+    indices:Uint32Array.from(tri),wireIndices:Uint32Array.from(wires),
+    quality:q,coverage,folded:0,framing:'upper',status:'fitted',preset,
+    guides:[{key:'head',x:head[0],y:head[1]},...[[s1,'Ls'],[s2,'Rs']].filter(([p])=>p).map(([p,key])=>({key,x:p[0],y:p[1]}))]};
 }

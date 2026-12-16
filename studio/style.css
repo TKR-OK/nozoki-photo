@@ -144,3 +144,6 @@ dialog::backdrop{background:#20203b50}
 .fit-history{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 2px}
 .fit-history button{font-size:11px;padding:0 8px}
 #figureFit{margin-top:7px;min-height:35px;font-size:11px}
+
+#fitFraming{min-height:38px;font:inherit;padding:5px 8px;border:1px solid var(--edge);border-radius:9px;background:#fff;color:var(--ink)}
+#framingRow{margin:8px 0;font-size:13px}

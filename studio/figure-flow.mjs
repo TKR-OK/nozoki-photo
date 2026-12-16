@@ -1,4 +1,5 @@
-import {placementRig,RIG_LINKS,translateRigJoint} from './figure-rig.mjs';
+import {placementRig,RIG_LINKS,translateRigJoint,validateRigPlacement} from './figure-rig.mjs';
+import {detectFraming} from './framing.mjs';
 import {anchors} from './figure-edit.mjs';
 const $=id=>document.getElementById(id);
 const presets=[
@@ -16,27 +17,31 @@ const good=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.min(p.visibili
 export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
   const {w,h,mask,source}=data,stage=$('fitStage'),canvas=$('paint'),ctx=canvas.getContext('2d');
   const initial=data.figureSetup??{},initialPreset=initial.preset??'balanced',initialPlacement={...def,...initial.placement};
-  const rig=(preset,placement)=>placementRig({w,h,mask,preset,placement});
-  const original=rig(initialPreset,initialPlacement);
+  const initialFraming=initial.framing??'auto',previous=data.figurePoints??data.points;
+  let evidence=previous;
+  const resolved=(choice)=>choice==='auto'?detectFraming({w,h,mask,points:evidence}):choice;
+  const rig=(preset,placement,choice)=>placementRig({w,h,mask,preset,placement,framing:resolved(choice)});
+  const original=rig(initialPreset,initialPlacement,initialFraming);
   // Landmarks from the earlier setup are a starting pose, not measurements
   // of depth. Without them the template starts at the silhouette hull.
-  const previous=data.figurePoints??data.points;
-  const start=original.map((r,i)=>good(previous?.[i])?{...r,...previous[i]}:r);
-  let step=1,preset=initialPreset,placement={...initialPlacement},points=copy(start),changed=new Set(),history=[],
+  const initialMax=resolved(initialFraming)==='upper'?24:32;
+  const start=original.map((r,i)=>i<=initialMax&&good(previous?.[i])?{...r,...previous[i]}:r);
+  let step=1,preset=initialPreset,framing=initialFraming,placement={...initialPlacement},points=copy(start),changed=new Set(),history=[],
     selection=11,mesh,reviewYaw=0,drag=null,animation=0,busy=null;
   const fingers=new Map();
-  function snapshot(){return {preset,placement:{...placement},points:copy(points),changed:[...changed],step};}
+  function snapshot(){return {preset,framing,evidence,placement:{...placement},points:copy(points),changed:[...changed],step};}
   const origin=snapshot();
   function save(){history.push(snapshot());if(history.length>22)history.shift();}
-  const activeOpts=()=>({...initial,preset,placement:{...placement},enabled:true});
+  const activeOpts=()=>({...initial,preset,framing,placement:{...placement},enabled:true});
   function layout(){
     const W=canvas.clientWidth,H=canvas.clientHeight,s=Math.min(W/w,H/h)*.95;
     return {W,H,s,ox:(W-w*s)/2,oy:(H-h*s)/2};
   }
   const update=()=>{mesh=fit(points,activeOpts());refresh();};
   function schedule(){
-    cancelAnimationFrame(animation);
-    animation=requestAnimationFrame(update);
+    clearTimeout(animation);mesh=null;draw();
+    for(const [id,[key,scale,unit]] of Object.entries(config))$(id+'Out').textContent=Math.round(placement[key]*scale)+unit;
+    animation=setTimeout(update,95);
   }
   function draw(){
     const {W,H,s,ox,oy}=layout();
@@ -63,23 +68,37 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
       ctx.strokeStyle=step===2&&kids.has(a)?'#7af6d3':'#f5fbff';
       ctx.beginPath();ctx.moveTo(p[a].x,p[a].y);ctx.lineTo(p[b].x,p[b].y);ctx.stroke();
     }
-    for(const i of anchors)if(good(p[i])){
+    for(const i of visibleAnchors())if(good(p[i])){
       const q=p[i];ctx.fillStyle=step===2&&i===selection?'#8effdd':changed.has(i)?'#ffeaba':'white';
       ctx.strokeStyle='#3e325d';ctx.lineWidth=line;
       ctx.beginPath();ctx.arc(q.x,q.y,(step===2&&i===selection?6:3.2)*line,0,7);ctx.fill();ctx.stroke();
     }
   }
+  function visibleAnchors(){
+    return resolved(framing)==='upper'
+      ?anchors.filter(i=>i<=12||(i<=24&&good(points[i]))):anchors;
+  }
+  function syncJoints(){
+    const ids=visibleAnchors();
+    if(!ids.includes(selection))selection=11;
+    const signature=ids.join(',');
+    if($('fitJoint').dataset.ids!==signature){
+      $('fitJoint').replaceChildren(...ids.map(i=>new Option(names[i],i)));
+      $('fitJoint').dataset.ids=signature;
+    }
+    $('fitJoint').value=selection;
+  }
   function refresh(){
-    stage.dataset.step=step;
+    stage.dataset.step=step;stage.dataset.framing=mesh?.framing??resolved(framing);$('fitFraming').value=framing;syncJoints();
     $('fitTitle').textContent=['','型と配置','ボーンを合わせる','メッシュを確認'][step];
     const hints=['','画像の上で1本指で移動、2本指で拡大。向きはスライダーで調整できます。','白い関節点をドラッグ。親を選ぶと、つながる枝が緑になります。','実際に使うメッシュです。斜めからも形を確認し、合っていれば採用してください。'];
-    $('fitInfo').textContent=hints[step];
+    $('fitInfo').textContent=hints[step]+(step===1&&framing==='auto'?' 現在の目安：'+(resolved(framing)==='upper'?'上半身':'全身')+'。':step===2&&resolved(framing)==='upper'?' 写っている顔と肩を合わせ、画面外は調整不要です。':'');
     $('hint').textContent=['','下絵に型の大きさと向きを合わせる','関節と、その先につながるボーンを合わせる','合わない場合は前の工程に戻れます'][step];
     $('fitPlacement').hidden=step!==1;$('fitBones').hidden=step!==2;$('fitReview').hidden=step!==3;
     $('fitBack').hidden=step===1;$('fitNext').hidden=step===3;$('fitApply').hidden=step!==3;
     $('fitNext').textContent=step===1?'ボーンへ':'メッシュを合わせる';
     $('fitApply').disabled=!mesh;$('fitUndo').disabled=!history.length;
-    $('fitResult').textContent=mesh?mesh.positions.length/3+'頂点。線は採用する実際のメッシュです。見えない側の形や色は復元しません。':'型が輪郭に合いません。前へ戻り、型・関節または角度を調整してください。';
+    $('fitResult').textContent=mesh?(mesh.framing==='upper'?'上半身・':'全身・')+mesh.positions.length/3+'頂点。'+(mesh.framing==='upper'?'写っていない腰・脚は作りません。':'見えない側の形や色は復元しません。'):resolved(framing)==='upper'?'顔の中央と写っている肩の点を輪郭の内側へ。片肩や、腰・脚が写らない画像でも使えます。':'全身の目印が合いません。顔・肩・腰と手足を合わせます。腰や脚が写らない画像なら「上半身」を選んでください。';
     Array.from($('fitSteps').children).forEach((b,i)=>i+1===step?b.setAttribute('aria-current','step'):b.removeAttribute('aria-current'));
     for(const b of $('fitPresets').children)b.setAttribute('aria-pressed',b.dataset.fitPreset===preset);
     for(const [id,[key,scale,unit]] of Object.entries(config)){
@@ -89,8 +108,8 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
     draw();
   }
   function reposition(next,nextPreset=preset){
-    const a=rig(preset,placement),b=rig(nextPreset,next);
-    points=points.map((p,i)=>({...p,x:p.x+b[i].x-a[i].x,y:p.y+b[i].y-a[i].y,z:(p.z??0)+(b[i].z-a[i].z)}));
+    const a=rig(preset,placement,framing),b=rig(nextPreset,next,framing);
+    points=points.map((p,i)=>({...p,x:p.x+b[i].x-a[i].x,y:p.y+b[i].y-a[i].y,z:(p.z??0)+(b[i].z-a[i].z),visibility:p.visibility||b[i].visibility,presence:p.presence||b[i].presence}));
     preset=nextPreset;placement=next;
   }
   $('fitPresets').replaceChildren(...presets.map(([id,label,path])=>{
@@ -98,8 +117,12 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
     b.dataset.fitPreset=id;svg.setAttribute('viewBox','0 0 28 51');svg.setAttribute('aria-hidden','true');p.setAttribute('d',path);svg.append(p);b.append(svg,label);
     b.onclick=()=>{if(preset!==id){save();reposition(placement,id);update();}};return b;
   }));
-  $('fitJoint').replaceChildren(...anchors.map(i=>new Option(names[i],i)));
-  $('fitJoint').value=selection;
+  $('fitFraming').onchange=()=>{
+    save();framing=$('fitFraming').value;
+    points=rig(preset,placement,framing).map((r,i)=>i<=(resolved(framing)==='upper'?24:32)&&good(evidence?.[i])?{...r,...evidence[i]}:r);
+    changed.clear();update();
+  };
+  syncJoints();
   $('fitJoint').onchange=()=>{selection=+$('fitJoint').value;draw();};
   for(const [id,[key,scale]] of Object.entries(config)){
     const b=$(id);
@@ -107,11 +130,11 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
     b.oninput=()=>{reposition({...placement,[key]:+b.value/scale});schedule();};
   }
   function go(n){step=n;reviewYaw=0;$('fitReviewFront').setAttribute('aria-pressed','true');$('fitReviewSide').setAttribute('aria-pressed','false');update();stage.parentElement.scrollTop=0;}
-  $('fitUndo').onclick=()=>{if(!history.length)return;const prev=history.pop();preset=prev.preset;placement=prev.placement;points=prev.points;changed=new Set(prev.changed);update();};
+  $('fitUndo').onclick=()=>{if(!history.length)return;const prev=history.pop();preset=prev.preset;framing=prev.framing;evidence=prev.evidence;placement=prev.placement;points=prev.points;changed=new Set(prev.changed);update();};
   $('fitReset').onclick=()=>{
     save();
-    if(step===1){preset=origin.preset;placement={...origin.placement};points=copy(origin.points);changed.clear();}
-    else if(step===2){points=rig(preset,placement);changed.clear();$('fitBoneInfo').textContent='型の初期関節に戻しました。';}
+    if(step===1){preset=origin.preset;framing=origin.framing;evidence=origin.evidence;placement={...origin.placement};points=copy(origin.points);changed.clear();}
+    else if(step===2){points=rig(preset,placement,framing);changed.clear();$('fitBoneInfo').textContent='型の初期関節に戻しました。';}
     else {reviewYaw=0;$('fitReviewFront').setAttribute('aria-pressed',true);$('fitReviewSide').setAttribute('aria-pressed',false);}
     update();
   };
@@ -131,7 +154,10 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
       if(ctl.signal.aborted)return;
       const found=next?.filter(good).length??0;
       if(found<4){$('fitBoneInfo').textContent='確かな関節を提案できませんでした。手動の配置を保ちます。';return;}
-      save();points=points.map((p,i)=>changed.has(i)||!good(next[i])?p:{...next[i]});
+      save();evidence=next;
+      if(resolved(framing)==='upper'){
+        points=points.map((p,i)=>i>24?{...p,visibility:0,presence:0}:changed.has(i)||!good(next[i])?p:{...next[i]});
+      }else points=points.map((p,i)=>changed.has(i)||!good(next[i])?p:{...next[i]});
       $('fitBoneInfo').textContent='確かな関節だけ提案しました。手で修正済みの点は保持しています。';
     }catch(e){if(!ctl.signal.aborted)$('fitBoneInfo').textContent='関節AIを起動できませんでした。手動の配置を保ちます。';}
     finally{busy=null;if(!ctl.signal.aborted){nodes.forEach(b=>b.disabled=false);update();}}
@@ -141,14 +167,22 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
   function moveJoint(dx,dy){
     const prev=points;
     points=translateRigJoint(prev,selection,dx,dy,$('fitChildren').checked);
-    points.forEach((p,i)=>{if(p.x!==prev[i].x||p.y!==prev[i].y)changed.add(i);});
+    const checked=validateRigPlacement(points,{w,h,mask,framing:resolved(framing)});
+    points.forEach((p,i)=>{
+      if(p.x===prev[i].x&&p.y===prev[i].y)return;
+      changed.add(i);
+      // A user can place a visible shoulder by hand even if the model could
+      // not see it. Keep points outside the crop inactive.
+      if(resolved(framing)==='upper'&&i>=13)points[i]=checked[i];
+      else{p.presence=p.visibility=+(p.x>=0&&p.x<w&&p.y>=0&&p.y<h);}
+    });
   }
   canvas.onpointerdown=e=>{
     if(step===3||e.button!==0||busy||fingers.size>=2||(step===2&&fingers.size))return;
     const q=coord(e);save();fingers.set(e.pointerId,q);canvas.setPointerCapture(e.pointerId);
     if(step===1){drag={p:q,duo:fingers.size===2?duo():null};return;}
     let best=23/layout().s,id=selection;
-    for(const i of anchors)if(good(points[i])){
+    for(const i of visibleAnchors())if(good(points[i])){
       const d=Math.hypot(points[i].x-q.x,points[i].y-q.y);if(d<best){id=i;best=d;}
     }
     selection=id;$('fitJoint').value=id;
@@ -175,5 +209,5 @@ export function figureFlow(data,{fit,suggest,apply,cancel,notice}){
   };
   $('fitBoneInfo').textContent='左右は人物本人の向きです。AIは任意で使えます。';
   update();
-  return {draw,dispose(){busy?.abort();cancelAnimationFrame(animation);}};
+  return {draw,dispose(){busy?.abort();clearTimeout(animation);}};
 }

@@ -23,17 +23,88 @@ const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
 const value=(x,fallback=0)=>Number.isFinite(x)?x:fallback;
 const RAD=Math.PI/180;
 
-export function placementRig({w,h,mask,preset='balanced',placement={}}){
-  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1)
-    throw new TypeError('Invalid rig grid size');
+function rigFrame({w,h,mask,framing,upperVariant}){
   let x0=w,y0=h,x1=-1,y1=-1;
   if(mask?.length===w*h) for(let y=0;y<h;y++)for(let x=0;x<w;x++) if(mask[y*w+x]>=128){
     x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
   }
-  if(x1<x0){x0=0;x1=w-1;y0=0;y1=h-1;}
+  const hasMask=x1>=x0;
+  if(!hasMask){x0=0;x1=w-1;y0=0;y1=h-1;}
+  const bw=x1-x0,bh=y1-y0,aspect=bw/Math.max(1,bh);
+  const upper=framing==='upper'||(framing==='auto'&&hasMask&&aspect>=.77);
+  const bust=upper&&(upperVariant==='bust'||(upperVariant!=='torso'&&aspect>=.98));
+  return {x0,y0,x1,y1,bw,bh,hasMask,upper,bust};
+}
+
+// Silhouette alignment is a conservative staging suggestion, not anatomy
+// inference. Look for a compact upper head and a sustained shoulder widening.
+function portraitRows({w,mask},f){
+  const {y0,y1,bh}=f;
+  if(!f.hasMask||bh<24)return null;
+  const extent=(y,guide)=>{
+    y=Math.round(y);
+    let a=-1,b=-1,score=0;
+    for(let x=f.x0;x<=f.x1;){
+      if(mask[y*w+x]<128){x++;continue;}
+      const start=x++;
+      while(x<=f.x1&&mask[y*w+x]>=128)x++;
+      const length=x-start,d=guide==null?0:Math.max(start-guide,0,guide-(x-1));
+      if(length-.7*d>score){score=length-.7*d;a=start;b=x-1;}
+    }
+    return a<0?null:{a,b,span:b-a+1,center:(a+b)*.5};
+  };
+  const headY=y0+bh*.325, head=extent(headY);
+  if(!head||head.span<bh*.15)return null;
+  const delta=Math.max(3,Math.round(bh*.055));
+  let peak=0,widen=-1;
+  for(let y=Math.ceil(y0+bh*.39);y<=Math.floor(y0+bh*.77);y++){
+    const pre=extent(y-delta,head.center),post=extent(y+delta,head.center);
+    if(!pre||!post||post.span<head.span*1.27||
+       Math.abs(post.center-head.center)>Math.max(head.span*.55,bh*.22))continue;
+    const gain=post.span-pre.span;
+    if(gain>peak){peak=gain;widen=y;}
+  }
+  if(widen<0||peak<Math.max(4,head.span*.17))return null;
+  const shoulderY=Math.min(y1-1,widen+bh*.098);
+  const shoulder=extent(shoulderY,head.center);
+  if(!shoulder||shoulder.span<head.span*1.24)return null;
+  return {head,headY,shoulder,shoulderY};
+}
+
+function rigPointVisibility(p,i,{w,h,mask},{hasMask,upper,bust}){
+  const {x,y}=p;
+  let visible=x>=0&&y>=0&&x<w&&y<h?1:0;
+  if(upper&&visible) {
+    const onMask=hasMask&&mask[Math.min(h-1,Math.round(y))*w+Math.min(w-1,Math.round(x))]>=128;
+    visible=i<=(bust?12:24)&&onMask?1:0;
+  }
+  return {...p,visibility:visible,presence:visible};
+}
+
+// Recheck cropped manual points after joint dragging; never pass AI landmarks
+// through this function because it replaces confidence with manual validity.
+export function validateRigPlacement(points,args){
+  const f=rigFrame(args);
+  return points.map((p,i)=>rigPointVisibility(p,i,args,f));
+}
+
+// 'auto' uses silhouette aspect as a framing hint, never as pose evidence.
+// Explicit upperVariant selects a shoulder portrait or a torso-length crop.
+export function placementRig({w,h,mask,preset='balanced',placement={},framing='full',upperVariant}){
+  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1)
+    throw new TypeError('Invalid rig grid size');
+  const f=rigFrame({w,h,mask,framing,upperVariant});
+  const {x0,y0,x1,y1,bw,bh,upper,bust}=f;
   const S=Object.hasOwn(RIG_PRESETS,preset)?RIG_PRESETS[preset]:RIG_PRESETS.balanced;
   const {head,headY,shoulder,shoulderY,hip,hipY,knee,kneeY,ankle,elbow}=S;
-  const ref=Math.max(1,Math.min(y1-y0,(x1-x0)*3.8 || y1-y0));
+  // A close portrait ends just below the shoulders. The torso crop reaches
+  // the hip line but intentionally keeps every leg landmark unsupported.
+  const cropTop=upper?.015:0, cropBottom=upper?(bust?shoulderY+.085:hipY+.065):1;
+  const cropSpan=cropBottom-cropTop;
+  const nominalHalfWidth=bust?shoulder*1.22:elbow+.04;
+  const ref=Math.max(1,upper
+    ? Math.min(bh/cropSpan,bw/(2*nominalHalfWidth)||bh/cropSpan)
+    : Math.min(bh,bw*3.8||bh));
   const s=ref*clamp(value(placement?.scale,1),.55,1.5);
   const cx=(x0+x1)*.5+clamp(value(placement?.x),-w,w);
   const cy=(y0+y1)*.5+clamp(value(placement?.y),-h,h);
@@ -62,12 +133,34 @@ export function placementRig({w,h,mask,preset='balanced',placement={}}){
     raw[29+side]=[d*ankle,.966,-.018];
     raw[31+side]=[d*(ankle+.009),.974,.038];
   }
-  return raw.map(([x,rawY,z])=>{
-    const y=rawY-.5;
+  if(upper) {
+    const observed=portraitRows({w,mask},f);
+    if(observed) {
+      const centerX=(x0+x1)*.5,centerY=(y0+y1)*.5,base=(cropTop+cropBottom)*.5;
+      const {head:headRow,headY:faceY,shoulder:shoulderRow,shoulderY:jointY}=observed;
+      const headScale=clamp(headRow.span/(ref*head*2.35),.55,1.15);
+      for(let i=0;i<11;i++){
+        const v=raw[i];
+        v[0]=v[0]*headScale+(headRow.center-centerX)/ref;
+        v[1]=(v[1]-headY)*headScale+(faceY-centerY)/ref+base;
+      }
+      // Use each visible end, not an idealized symmetric shoulder span.
+      const inset=shoulderRow.span*.17;
+      const dx=[shoulderRow.b-inset,shoulderRow.a+inset].map((x,i)=>(x-centerX)/ref-raw[11+i][0]);
+      const dy=(jointY-centerY)/ref+base-shoulderY;
+      for(let i=11;i<=22;i++){
+        const blend=i<13?1:i<15?.65:.37;
+        raw[i][0]+=dx[(i-11)%2]*blend;
+        raw[i][1]+=dy*blend;
+      }
+    }
+  }
+  return raw.map(([x,rawY,z],i)=>{
+    const y=rawY-(cropTop+cropBottom)*.5;
     const a=x*ca+z*sa,c=-x*sa+z*ca,b=y*cb-c*sb;
     const u=cx+s*(a*cc-b*sc),v=cy+s*(a*sc+b*cc);
-    const visible=u>=0&&v>=0&&u<w&&v<h?1:0;
-    return {x:u,y:v,z:s*(y*sb+c*cb),visibility:visible,presence:visible};
+    const point={x:u,y:v,z:s*(y*sb+c*cb)};
+    return rigPointVisibility(point,i,{w,h,mask},f);
   });
 }
 
