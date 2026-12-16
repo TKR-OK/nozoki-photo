@@ -79,7 +79,7 @@ class StudioServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "NozomiStudio/1.7"
+    server_version = "NozomiStudio/1.7.1"
 
     def log_message(self, message, *args):
         # Never log the user's source image or job-identifying URLs.

@@ -5,9 +5,14 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-PREFIX = "Nozomi-PC-Studio-1.7.0/"
+PREFIX = "Nozomi-PC-Studio-1.7.1/"
 FILES = """
 pc/Start-Nozomi.cmd
+pc/Install-Nozomi-Models.cmd
+pc/install-models.py
+pc/model_fetch.py
+pc/model_location.py
+pc/workflows/model-manifest.json
 pc/run-studio.py
 pc/comfy_bridge.py
 pc/COMFY-STUDIO.md
@@ -39,6 +44,9 @@ def main():
     a = p.parse_args()
     root_cmd = b'@echo off\r\ncall "%~dp0pc\\Start-Nozomi.cmd" %*\r\n'
     locations = [("Start-Nozomi.cmd", root_cmd)]
+    default_install = b'@echo off\r\ncall "%~dp0pc\\Install-Nozomi-Models.cmd" %*\r\n'
+    pixal_install = b'@echo off\r\ncall "%~dp0pc\\Install-Nozomi-Models.cmd" --mode pixal %*\r\n'
+    locations.extend((("Install-Nozomi-Models.cmd",default_install),("Install-Nozomi-Pixal3D.cmd",pixal_install)))
     for name in FILES:
         data = (ROOT / name).read_bytes()
         if name.endswith(".cmd"):

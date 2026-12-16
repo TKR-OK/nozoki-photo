@@ -6,10 +6,18 @@ Windows PC上の既存ComfyUIで、**画像1枚を選ぶ → 3Dを作る → GLB
 
 1. 配布ZIPはフォルダーごと展開してください（`pc`、`characters`、`studio` の位置関係を保ちます）。Python 3.10以降が必要ですが、追加Pythonライブラリは不要です。
 2. いつものComfyUIを起動します。既定の接続は `http://127.0.0.1:8188/` です。PC StudioはComfyUIのインストール、起動オプション、モデル、GPU設定を変更しません。
-3. RTX 4070 12GBでは、まず **Hunyuan3D 2.0｜形だけ**がおすすめです。[公式配布のFP16チェックポイント](https://huggingface.co/Comfy-Org/hunyuan3D_2.0_repackaged/resolve/main/split_files/hunyuan3d-dit-v2_fp16.safetensors) を `ComfyUI/models/checkpoints/hunyuan3d-dit-v2_fp16.safetensors` に置き、ComfyUIを通常のやり方で再起動します。約4.6 GBのモデルはZIPには入っていません。[公式ワークフローの根拠と詳細](./workflows/HUNYUAN.md)
-4. 色が必要なら **Pixal3D INT8｜色・材質つき**。必要な組み込みノードと[公式モデル6ファイルの置き場所](./workflows/PIXAL3D.md)を先に確認してください。INT8でもRTX 4070 12GBでの完走・VRAM量は未測定です。既存版に足りないノードがある場合、上書きせず別のComfyUI環境で試す方が安全です。未知のカスタムノードは不要です。
+3. ZIPの **`Install-Nozomi-Models.cmd`** をダブルクリックします。既存のComfyUIを特定し、公式の **Hunyuan3D 2.0 FP16** を約4.93 GB取得します。保存先が特定できない場合だけ、既存のフォルダーを選択します。サイズとSHA-256を照合してから配置し、正しいファイルが既にあれば再取得しません。RTX 4070 12GBならまずこの「形状のみ」から試してください。
+4. 色付きが必要なときだけ **`Install-Nozomi-Pixal3D.cmd`** を実行します。標準ノードが使う公式ファイル6点（合計約9.95 GB）を配置します。Hunyuan3Dと両方なら合計約14.88 GBです。Pixal3DのRTX 4070 12GBでの完走は未確認です。
 
 モデルの初回ダウンロードにはネット接続が必要です。生成に使う画像はローカルのComfyUIにだけ送ります。モデルと生成物の利用条件は各公式配布元で確認してください。
+
+### モデル用ランチャーの挙動
+
+- 中断後は、同じランチャーから配布サーバーが返した位置を確認して再開します。照合できない途中ファイルは隔離し、モデルとしては置きません。異なる同名ファイルとComfyUIの設定は変更しません。
+- 保存先が複数で特定できなければ、候補の番号かフォルダーを選びます。共有モデル場所を使う場合は、PowerShellから `--models-dir "D:\ComfyModels"`、カテゴリごとの別ディレクトリには `--target-folder "checkpoints=D:\Shared\Weights"` を指定できます。いずれも既存のフォルダーを使い、`extra_model_paths.yaml` は編集しません。
+- ダウンロードせずに計画を確認する場合は `.\Install-Nozomi-Models.cmd --comfy-dir "D:\ComfyUI_windows_portable\ComfyUI" --dry-run`。別の接続先を確認するには `--comfy-port 8189`。ComfyUI Portable付属Pythonを使うには下記の `COMFY_PYTHON` を設定できます。
+- ファイル配置後、起動中のComfyUIにループバックで照会します。認識されない場合は、作業中のキューを確認してからComfyUIを再起動し、PC Studioの「再チェック」へ進みます。インストーラーはComfyUIを停止・起動しません。
+- [固定した公式URL・サイズ・SHA-256](./workflows/model-manifest.json) を参照できます。Hunyuanの手動配置は [Hunyuan3Dモデルの説明](./workflows/HUNYUAN.md)、Pixalの手動配置は [Pixal3Dモデルの説明](./workflows/PIXAL3D.md) にあります。実ファイルは付属しません。
 
 ## 毎回の使い方
 
@@ -44,5 +52,5 @@ PC Studioはループバックだけで待ち受けます。別のPCやiPadか�
 
 ## 確認できたことと、まだのこと
 
-公式テンプレートとネイティブノード・モデル名・GLB保存形式を突き合わせました。ComfyUI応答の模擬サーバーと実在する着衣GLBで、PC Studioの接続確認・生成依頼・履歴取得・GLB保存・3DプレビューをChromiumで検証しています。模擬確認はGPU生成ではありません。Windows実機、RTX 4070での生成完走、iPad実機での操作は未確認です。初回はHunyuan3Dで1枚を試し、ComfyUIのログとGLBを確認してください。
+公式テンプレートとネイティブノード・モデル名・GLB保存形式を突き合わせました。ComfyUI応答の模擬サーバーと実在する着衣GLBで、PC Studioの接続確認・生成依頼・履歴取得・GLB保存・3DプレビューをChromiumで検証しています。模擬確認はGPU生成ではありません。インストーラーは固定7ファイルの配布元メタデータと、模擬ファイルによる中断・再開・照合・上書き拒否を確認済みです。Windows実機へのモデル配置、RTX 4070での生成完走、iPad実機での操作は未確認です。初回はHunyuan3Dで1枚を試し、ComfyUIのログとGLBを確認してください。
 

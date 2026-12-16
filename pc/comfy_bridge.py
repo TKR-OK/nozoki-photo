@@ -186,7 +186,7 @@ class ComfyBridge:
         except RuntimeError as exc:
             connected, error, info = False, str(exc), {}
         for f in sorted(self.directory.glob("*.json")):
-            if not KEY.fullmatch(f.stem):
+            if f.stem == "model-manifest" or not KEY.fullmatch(f.stem):
                 continue
             row = {"id": f.stem, "label": f.stem, "available": False, "missing": []}
             try:

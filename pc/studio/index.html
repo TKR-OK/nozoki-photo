@@ -14,7 +14,7 @@
 <div class="comfy-line"><label for="workflow">生成方式</label><button id="comfyCheck">再チェック</button></div>
 <select id="workflow"><option value="hunyuan-shape">Hunyuan3D 2.0｜形だけ</option><option value="pixal3d">Pixal3D INT8｜色・材質つき</option></select>
 <p class="body-note" id="workflowNote">Hunyuan3Dはテクスチャなし。まず形を試す軽い入口です。</p>
-<details id="modelDetails"><summary>ComfyUI・モデルの確認</summary><div id="availability"></div></details>
+<details id="modelDetails"><summary>ComfyUI・モデルの確認</summary><div id="availability"></div><p>モデルがなければ、ZIP内の Install-Nozomi-Models.cmd をWindowsで実行してください。</p></details>
 <div class="controls"><button id="generate" class="primary" disabled>3Dを作る</button><button id="cancel" hidden>待機を取り消す</button></div>
 <div class="status" id="jobStatus" role="status" aria-live="polite">画像を選んでください。</div>
 <p id="runtimeNote">骨格や体型スライダーは追加しません。見えない部分はAIの推定です。</p></section>
